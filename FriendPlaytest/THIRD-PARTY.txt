@@ -1,0 +1,13 @@
+Hydroneer Multiplayer uses the unmodified UE4SS 3.0.1 runtime binaries from
+https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v3.0.1
+Its MIT license is in UE4SS-LICENSE.txt.
+
+The private Python 3.13.12 Windows embeddable runtime includes its license and
+notices in FriendRuntime\LICENSE.txt. Source: https://www.python.org/downloads/.
+python313._pth configures this copy for the multiplayer backend.
+
+Each networking dependency is installed from its upstream Windows wheel with
+its distribution metadata and license texts intact. See the *.dist-info
+directories under FriendRuntime\Lib\site-packages for aioquic, attrs, certifi,
+cffi, cryptography, pycparser, pylsqpack, pyOpenSSL, service-identity and
+typing-extensions. Package information and source links: https://pypi.org/.

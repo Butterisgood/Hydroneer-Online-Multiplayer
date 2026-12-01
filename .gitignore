@@ -1,0 +1,11 @@
+/dist/
+*.dll
+*.exe
+*.zip
+__pycache__/
+*.py[cod]
+.venv/
+*.sav
+*.log
+*.dmp
+.env
