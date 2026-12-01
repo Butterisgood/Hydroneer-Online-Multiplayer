@@ -2,7 +2,9 @@ local make=require("./HydroMultiplayer/Scripts/LogicControls")
 local hooks={}
 local empty={IsValid=function() return false end}
 local now=0
+local globals={}
 setfenv(make,setmetatable({
+    _G=globals,
     os={clock=function() return now end},
     StaticFindObject=function() return {Owner=empty} end,
     RegisterHook=function(path,callback) hooks[path]=callback end,
@@ -91,3 +93,21 @@ assert(#host.signals==1)
 guest.module.release()
 assert(guest[1]["CanUse?"] and guest[2].Usable)
 print("Lever cooldown, keypad ordering, leading zeroes, duplicate submit, range and display replication passed")
+
+local multi=create("A")
+local roster={"2","3"}
+local incoming={["2"]="Q 10 1 2 1",["3"]="Q 11 1 2 2"}
+local sent={}
+globals.HydroPeers={ids=function() return roster end,pose=function() return multi.peer end,
+    take=function(id) local wire=incoming[id]; incoming[id]=nil; return wire end,
+    publish=function(id,channel,wire) assert(channel=="logic.out"); sent[id]=wire end}
+multi.tick()
+assert(multi[2].Logic=="12" and sent["2"]:match("^S %d+ 1;") and sent["3"]:match("^S %d+ 1;"))
+incoming["2"],incoming["3"]="Q 12 1 2 1","Q 13 2 2 Enter"
+multi.tick()
+assert(#multi.signals==1 and multi.signals[1]=="12" and sent["2"]:match("^S %d+ 1;") and sent["3"]:match("^S %d+ 2;"))
+roster={"3","4"}
+incoming["4"]="Q 14 1 2 Clear"
+multi.tick()
+assert(multi[2].Logic=="" and sent["4"]:match("^S %d+ 1;"))
+print("Simultaneous guest keypad actions, individual acknowledgements and late join passed")

@@ -3,7 +3,9 @@ param(
     [Parameter(Mandatory)][string]$Level,
     [string]$Slot='ImportedWorldFresh',
     [switch]$ExpectCacheHit,
-    [switch]$CheckAnimations
+    [switch]$CheckAnimations,
+    [switch]$CheckFishing,
+    [switch]$CheckParty
 )
 $ErrorActionPreference='Stop'
 if ($Slot -notmatch '^[\w -]{1,60}$') {throw 'Give the isolated test slot a simple display name.'}
@@ -98,10 +100,36 @@ try {
         & python -B (Join-Path $PSScriptRoot 'Test-GuestAnimations.py') $hostGame.Process.Id $guest.Process.Id
         if ($LASTEXITCODE) {throw 'One or more animation checks failed.'}
     }
+    if ($CheckFishing) {
+        & python -B (Join-Path $PSScriptRoot 'Test-Fishing.py') $hostGame.Process.Id $guest.Process.Id
+        $fishingFailed=$LASTEXITCODE -ne 0
+        if ($fishingFailed -and !$CheckParty) {throw 'Fishing check failed.'}
+    }
+    if ($CheckParty) {
+        $third=Start-MenuGame
+        $games+=$third
+        Copy-Item -LiteralPath (Join-Path $hostGame.Dir 'friend-share.txt') -Destination (Join-Path $third.Dir 'test-join.txt')
+        [IO.File]::WriteAllText((Join-Path $third.Dir 'menu-test.request'),'join')
+        Wait-Result $third 'friend-status.txt' 'CONNECTED '
+        & python -B (Join-Path $PSScriptRoot 'Test-Party.py') $hostGame.Dir $guest.Dir $third.Dir
+        if ($LASTEXITCODE) {throw 'Three-client party checks failed.'}
+        & $launcher -ClientId $guest.Process.Id -CloseClient
+        if (!$guest.Process.WaitForExit(15000)) {throw 'The departing guest did not close.'}
+        & python -B (Join-Path $PSScriptRoot 'Test-Party.py') $hostGame.Dir $third.Dir
+        if ($LASTEXITCODE) {throw 'Surviving players lost synchronization.'}
+    }
+    if ($fishingFailed) {throw 'Fishing check failed.'}
 } finally {
     [array]::Reverse($games)
     foreach ($g in $games) {
-        if (!$g.Process.HasExited) {& $launcher -ClientId $g.Process.Id -CloseClient; [void]$g.Process.WaitForExit(15000)}
+        if (!$g.Process.HasExited) {
+            & $launcher -ClientId $g.Process.Id -CloseClient
+            if (!$g.Process.WaitForExit(10000)) {
+                Write-Warning "Closing stalled disposable test client $($g.Process.Id)."
+                $g.Process.Kill()
+                $g.Process.WaitForExit()
+            }
+        }
     }
     $env:HYDRONEER_MENU_TEST=$testFlag
     $tempRoot=[IO.Path]::GetTempPath().TrimEnd('\')

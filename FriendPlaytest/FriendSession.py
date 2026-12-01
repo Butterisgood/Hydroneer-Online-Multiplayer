@@ -320,10 +320,7 @@ def run_session(args, folder, game, pid, cleanup):
             while game.alive() and peer.poll() is None:
                 if not connected and (folder / "pose.txt").is_file():
                     connected = True
-                    publish(status_file, "CONNECTED Your friend is connected.")
-                    transfer.close()
-                    if share and share.poll() is None:
-                        share.terminate()
+                    publish(status_file, "CONNECTED Multiplayer is running.")
                 time.sleep(0.25)
             if peer.poll() not in (0, None):
                 raise RuntimeError("Gameplay connection failed. Check friend-network.log.")

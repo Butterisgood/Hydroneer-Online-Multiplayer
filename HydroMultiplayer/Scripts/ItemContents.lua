@@ -23,7 +23,7 @@ local weightField="Weight_9_E0392D0F418E30BE21013C98B25D0507"
 local function isSoup(class) return class=="BP_CookingPot_C" or class=="BP_SoupBowl_C" end
 local function hostOnly(class)
     return class=="BP_Crucible_C" or class=="BP_Smelter_C" or class=="BP_Anvil_C"
-        or bars[class] or currency[class] or seeds[class] or crafted[class]~=nil or isSoup(class)
+        or class=="BP_CaughtFish_C" or bars[class] or currency[class] or seeds[class] or crafted[class]~=nil or isSoup(class)
 end
 local function finiteFloat(value)
     local n=tonumber(value)
@@ -114,6 +114,8 @@ local function contents(item, class)
             item.WorkingOnType,item.AC_Heat.Heat)
     elseif class=="BP_Smelter_C" then
         return string.format("M%d,%.9g",item.CurrentLiquidType,item.OreContent)
+    elseif class=="BP_CaughtFish_C" then
+        return string.format("F%d,%.9g",item.Type,item.AC_Heat.Heat)
     elseif bars[class] then
         return string.format("H%.9g",item.AC_Heat.Heat)
     elseif class=="BP_Anvil_C" then
@@ -158,6 +160,20 @@ local function apply(item, class, token)
             item.CurrentLiquidType,item.TotalOreContentSize=tonumber(metal),amount
             item.WorkingOnType,item.AC_Heat.Heat=tonumber(working),heat
             item:UpdateVisuals()
+        end
+        return
+    elseif class=="BP_CaughtFish_C" then
+        local species,heat=token:match("^F(%d+),([^,]+)$")
+        species,heat=tonumber(species),finiteFloat(heat)
+        if not species or species>13 or not heat then return end
+        local changed=item.Type~=species
+        if changed then
+            item.Type=species
+            item:LoadFishType()
+        end
+        if changed or item.AC_Heat.Heat~=heat then
+            item.AC_Heat.Heat=heat
+            item:HeatUpdated(heat)
         end
         return
     elseif bars[class] then

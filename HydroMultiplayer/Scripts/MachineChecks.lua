@@ -50,6 +50,28 @@ local function nearbyOutputs(c,pos)
     return list
 end
 local function run(command,c)
+    if command:match("^party") then
+        assert(os.getenv("HYDRONEER_MENU_TEST")=="1","Use a disposable party playtest")
+        local pawn=c["Game Character"]
+        local offsets={partyone=0,partytwo=200,partythree=400,partystep=650,partyreturn=275}
+        if offsets[command] then
+            local p=site(c)
+            pawn:K2_SetActorLocation({X=p.X+850,Y=p.Y+offsets[command],Z=p.Z-330},false,{},true)
+        end
+        local function point(a)
+            local p=a:K2_GetActorLocation()
+            return string.format("%.1f,%.1f,%.1f",p.X,p.Y,p.Z)
+        end
+        local avatars={}
+        each("BP_Character_HydroGuy_C",c,function(other)
+            if name(other):match("_C_%d+$") and other:GetClass():GetFName():ToString()=="BP_Character_HydroGuy_C"
+                and other:GetAddress()~=pawn:GetAddress() and not other.Controller:IsValid() and not other.bHidden then
+                avatars[#avatars+1]=point(other)
+            end
+        end)
+        return {position=point(pawn),avatars=table.concat(avatars," "),
+            held=live(c.CarryingItem) and name(c.CarryingItem) or "-"}
+    end
     if command:match("^soup") then
         return dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/SoupChecks.lua")(command,c,site,each,spawn)
     end
@@ -73,6 +95,9 @@ local function run(command,c)
         _G.HydroMachineCheck=s
     end
     local pos=site(c)
+    if command:match("^fish") then
+        return dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/FishingChecks.lua")(command,c,pos,host,s,each,spawn)
+    end
     if command:match("^ram") then
         return dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/DrillChecks.lua")(command,c,pos,host,s,each,spawn)
     end

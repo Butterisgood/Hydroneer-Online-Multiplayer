@@ -1,4 +1,4 @@
-"""Connect two independently running managed Hydroneer clients using QUIC."""
+"""Connect independent Hydroneer clients to the host over QUIC."""
 import argparse
 import asyncio
 import ctypes
@@ -32,7 +32,7 @@ from ItemWire import ItemDecoder, ItemEncoder, MAX_SNAPSHOT, MAX_WIRE
 from LivePair import CHANNELS, POSE, NetworkLog, poll_menu_escape
 
 
-ALPN = "hydromultiplayer/3"
+ALPN = "hydromultiplayer/4"
 SERVER_NAME = "hydroneer-peer.invalid"
 PORT = 37951
 
@@ -153,7 +153,47 @@ class Session:
     def __init__(self, game, host, secret):
         self.game, self.host, self.secret = game, host, secret
         self.peer = None
+        self.multi = None
+        self.arranged = False
+        self.guests = {}
+        self.next_guest = 2
+        self.last_roster = None
+        self.host_party = None
+        self.next_party = 0
         self.network = NetworkLog(game.folder)
+
+    def admit(self, peer):
+        if self.multi is None:
+            self.multi = (self.game.folder / "multi.ready").is_file()
+        if not self.multi:
+            if self.peer:
+                raise ValueError("Host is already occupied.")
+            return
+        peer.number = self.next_guest
+        self.next_guest += 1
+        peer.folder = self.game.folder / "peers" / str(peer.number)
+        peer.folder.mkdir(parents=True)
+        self.guests[peer.number] = peer
+
+    def update_party(self):
+        now = time.monotonic()
+        roster = tuple(self.guests)
+        if roster != self.last_roster:
+            atomic_write(self.game.folder / "peers.txt", b" ".join(str(n).encode() for n in roster))
+            self.last_roster = roster
+        elif now < self.next_party:
+            return
+        self.next_party = now + 0.08
+        rows = {n: str(n).encode()+b"~"+p.pose+b"~"+p.look.hex().encode()
+                for n,p in self.guests.items() if p.pose}
+        def snapshot(exclude):
+            return b"P1|" + b";".join(row for n,row in rows.items() if n != exclude)
+        body = snapshot(2)
+        if body != self.host_party:
+            atomic_write(self.game.folder / "party.in", body)
+            self.host_party = body
+        for n,p in self.guests.items():
+            p.party = snapshot(n)
 
 
 class Peer(QuicConnectionProtocol):
@@ -162,6 +202,10 @@ class Peer(QuicConnectionProtocol):
     def __init__(self, *args, session, **kwargs):
         super().__init__(*args, **kwargs)
         self.session = session
+        self.number = None
+        self.folder = session.game.folder
+        self.pose = self.look = b""
+        self.party = b"P1|"
         self.seat = 0 if session.host else 1
         self.authorized = False
         self.can_send = False
@@ -185,9 +229,12 @@ class Peer(QuicConnectionProtocol):
         # local unidirectional stream in order before the first payload.
         for index in range(len(CHANNELS)):
             self._quic.send_stream_data(4*index + (3 if self.session.host else 2), b"")
-        atomic_write(self.session.game.folder / "arrange.request", b"start")
+        if not self.session.arranged:
+            atomic_write(self.session.game.folder / "arrange.request", b"start")
+            self.session.arranged = True
         self.authorized = True
-        self.session.peer = self
+        if not self.session.multi:
+            self.session.peer = self
         role = "Host" if self.session.host else "Guest"
         print(f"{role} connected in {self.session.game.slot} ({self.session.game.mode}).", flush=True)
 
@@ -195,10 +242,14 @@ class Peer(QuicConnectionProtocol):
         s = self.session
         if channel is None:
             if not self.authorized:
-                if s.host and s.peer is None and secrets.compare_digest(data, b"H" + s.secret + s.game.world):
+                if s.host and secrets.compare_digest(data, b"H" + s.secret + s.game.world):
+                    s.admit(self)
                     self.activate()
-                    self.send_frame(0, b"Y")
-                elif not s.host and data == b"Y":
+                    self.send_frame(0, b"Y" if self.number is None else b"Y"+str(self.number).encode())
+                elif not s.host and (data == b"Y" or re.fullmatch(rb"Y[1-9][0-9]*", data)):
+                    if len(data)>1:
+                        self.number = int(data[1:])
+                        atomic_write(self.folder / "peer-id.txt", data[1:])
                     self.activate()
                     self.send_frame(0, b"R")
                     self.can_send = True
@@ -215,6 +266,8 @@ class Peer(QuicConnectionProtocol):
             return
         if not self.authorized or channel in self.pending:
             raise ValueError("Unexpected channel data.")
+        if CHANNELS[channel] == "party" and s.host:
+            raise ValueError("Only the host publishes the party roster.")
         if CHANNELS[channel] == "items" and not s.host:
             data = self.decoder.decode(data)
         if data is None:
@@ -223,6 +276,8 @@ class Peer(QuicConnectionProtocol):
             raise ValueError("Invalid mailbox payload.")
         else:
             self.pending[channel] = data
+            if s.multi and CHANNELS[channel] == "look" and len(data) <= 4096:
+                self.look = data
 
     def quic_event_received(self, event):
         try:
@@ -246,6 +301,7 @@ class Peer(QuicConnectionProtocol):
                     if fields[5] == (b"B" if self.session.host else b"A") and serial > self.last_pose:
                         self.pending["pose"] = pose
                         self.last_pose = serial
+                        self.pose = pose
             elif isinstance(event, events.StreamDataReceived):
                 stream = event.stream_id
                 channel = None if stream == 0 else stream // 4
@@ -271,7 +327,8 @@ class Peer(QuicConnectionProtocol):
             self.close(error_code=1, reason_phrase=self.reason)
 
     def pump(self):
-        folder = self.session.game.folder
+        folder = self.folder
+        root = self.session.game.folder
         for key, data in list(self.pending.items()):
             path = folder / ("peer.pose" if key == "pose" else CHANNELS[key] + ".in")
             items = key != "pose" and CHANNELS[key] == "items" and not self.session.host
@@ -297,10 +354,20 @@ class Peer(QuicConnectionProtocol):
         for key, name in enumerate((*CHANNELS, "pose")):
             if key in self.outstanding:
                 continue
-            mailbox = folder / ("pose.txt" if name == "pose" else name + ".out")
+            if name == "party":
+                if self.session.multi and self.party != self.last.get(key) and len(self.party) <= MAX_SNAPSHOT:
+                    self.send_frame(4*key+3, self.party)
+                    self.outstanding.add(key)
+                    self.last[key] = self.party
+                    self.session.network.queues[self.seat,name].append((len(self.party),0))
+                continue
+            filename = "pose.txt" if name == "pose" else name + ".out"
+            mailbox = folder / filename
+            if folder != root and not mailbox.is_file():
+                mailbox = root / filename
             coded = self.session.host and name == "items"
-            if coded and self.first_item_frame and (folder / "friend-initial-items.out").is_file():
-                mailbox = folder / "friend-initial-items.out"
+            if coded and self.first_item_frame and (root / "friend-initial-items.out").is_file():
+                mailbox = root / "friend-initial-items.out"
             refresh = coded and self.encoder.keyframe_due(now)
             try:
                 stat = mailbox.stat()
@@ -336,6 +403,19 @@ class Peer(QuicConnectionProtocol):
 
 async def run_session(session, peer=None):
     while session.game.poll():
+        if session.multi:
+            for number, guest in list(session.guests.items()):
+                if guest.ended:
+                    del session.guests[number]
+                else:
+                    guest.pump()
+            try:
+                session.update_party()
+            except PermissionError:
+                pass  # A game-side reader may briefly hold the file on Windows.
+            session.network.flush()
+            await asyncio.sleep(0.025)
+            continue
         current = session.peer or peer
         if current and current.ended:
             if current.reason:
@@ -401,6 +481,12 @@ async def launch(args, game):
                 print(f"Invite ready: {args.invite}. Waiting for the guest.", flush=True)
                 await run_session(session)
             finally:
+                if session.multi:
+                    closing = list(session.guests.values())
+                    for guest in closing:
+                        guest.close()
+                    if closing:
+                        await asyncio.wait([asyncio.create_task(p.wait_closed()) for p in closing], timeout=2)
                 server.close()
         else:
             if args.invite.stat().st_size > 16384:
@@ -418,7 +504,7 @@ async def launch(args, game):
             async with connect_peer(invite["host"], invite["port"], config, session) as peer:
                 await run_session(session, peer)
     finally:
-        if session and session.peer:
+        if session and (session.peer or session.multi):
             session.network.flush(final=True)
             atomic_write(game.folder / "peer-left", b"disconnected\n")
 

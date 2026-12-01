@@ -4,8 +4,10 @@ return function(seat,take,publish,tracked,byAddress,playing)
     local lever,keypad="BP_LogicLever_C","BP_LogicKeypad_C"
     local gates={[lever]="CanUse?",[keypad]="Usable"}
     local controls,hooks,latest={},{},{}
-    local queue,pending={},nil
-    local serial,ack,revision,received=0,0,0,0
+    local queue={}
+    local legacy={ack=0}
+    local sessions={}
+    local serial,revision,received=0,0,0
     local controller,released=nil,false
     local dirty,lastSend,lastRequest=true,-10,-10
 
@@ -115,18 +117,31 @@ return function(seat,take,publish,tracked,byAddress,playing)
         while queue[1] and queue[1].seq<=n do table.remove(queue,1); lastRequest=-10 end
         serial=math.max(serial,n)
     end
+    local function consume(state,wire,c,peer)
+        if wire then
+            local seq,id,key=wire:match("^Q %d+ (%d+) (%d+) (%w+)$")
+            if tonumber(seq)==state.ack+1 and not state.pending then state.pending={seq=tonumber(seq),id=tonumber(id),key=key} end
+        end
+        if state.pending and perform(c,peer,state.pending) then state.ack,state.pending,dirty=state.pending.seq,nil,true end
+    end
     local function tick(c,peer)
         if released or not playing() then return end
         controller=c
-        local wire=take("logic.in")
         local now=os.clock()
-        if seat=="A" then
-            if wire then
-                local seq,id,key=wire:match("^Q %d+ (%d+) (%d+) (%w+)$")
-                if tonumber(seq)==ack+1 and not pending then pending={seq=tonumber(seq),id=tonumber(id),key=key} end
+        local party=seat=="A" and _G.HydroPeers
+        local ids=party and party.ids()
+        if party then
+            local live={}
+            for _,id in ipairs(ids) do
+                live[id]=true
+                if not sessions[id] then sessions[id]={ack=0}; dirty=true end
+                consume(sessions[id],party.take(id,"logic.in"),c,party.pose(id))
             end
-            if pending and perform(c,peer,pending) then ack,pending,dirty=pending.seq,nil,true end
-        elseif wire then readSnapshot(wire) end
+            for id in pairs(sessions) do if not live[id] then sessions[id]=nil end end
+        else
+            local wire=take("logic.in")
+            if seat=="A" then consume(legacy,wire,c,peer) elseif wire then readSnapshot(wire) end
+        end
         for id,device in pairs(controls) do
             local a=device.rec.actor
             if tracked[id]~=device.rec or not valid(a) then
@@ -145,7 +160,10 @@ return function(seat,take,publish,tracked,byAddress,playing)
             local rows={}
             for id,state in pairs(latest) do rows[#rows+1]=id..":"..state..";" end
             revision=revision+1
-            publish("logic.out","S "..revision.." "..ack..";"..table.concat(rows))
+            local body=table.concat(rows)
+            if party then
+                for _,id in ipairs(ids) do party.publish(id,"logic.out","S "..revision.." "..sessions[id].ack..";"..body) end
+            else publish("logic.out","S "..revision.." "..legacy.ack..";"..body) end
             dirty,lastSend=false,now
         elseif seat=="B" and queue[1] and now-lastRequest>=0.3 then
             local op=queue[1]
@@ -161,7 +179,7 @@ return function(seat,take,publish,tracked,byAddress,playing)
                 if valid(a) then guard(device,a,false) end
             end
         end
-        controller,controls,queue,pending=nil,{},{},nil
+        controller,controls,queue,sessions=nil,{},{},{}
     end
     return {register=register,tick=tick,release=release}
 end

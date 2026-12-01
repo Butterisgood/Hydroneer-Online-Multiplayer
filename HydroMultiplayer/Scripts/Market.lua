@@ -43,6 +43,7 @@ local function start(seat,take,publish,playing)
     local state,latest,ack,nextPoll,lastWire,lastSend=nil,nil,0,0,nil,-10
     local queue,serial={},0
     local knownBoards,nextScan={},0
+    local subscribers={}
     local boardRevision,worldId
     if seat=="B" then
         RegisterHook("/Game/BP_GameState.BP_GameState_C:DecrementStockPrice",function(ctx,stock,amount,market)
@@ -74,14 +75,16 @@ local function start(seat,take,publish,playing)
             end
             knownBoards=present
         end
-        local wire=take("market.in")
+        local peers=seat=="A" and _G.HydroPeers
+        local wire=not peers and take("market.in")
         wire=wire and wire:match("^%d+|(.+)$")
         local output
         if seat=="A" then
-            if wire then
+            local function sale(wire,previous)
+                if not wire then return previous end
                 local id,code,count=wire:match("^S1 (%d+) ([%d_%-]+) (%d+)$")
                 id,count=tonumber(id),tonumber(count)
-                if id==ack+1 and count and count>=1 and count<=100000 then
+                if id==previous+1 and count and count>=1 and count<=100000 then
                     local stock=tonumber(code:match("^(%d+)_%-?%d+_%-?%d+_%-?%d+$"))
                     local current=prices(state)
                     if stock and current[stock] then
@@ -104,12 +107,35 @@ local function start(seat,take,publish,playing)
                             end
                             apply(state,{[stock]=price})
                         end
-                        ack=id
+                        return id
                     end
                 end
+                return previous
             end
+            if peers then
+                for id in pairs(subscribers) do if not peers.has(id) then subscribers[id]=nil end end
+                for _,id in ipairs(peers.ids()) do
+                    local s=subscribers[id] or {ack=0}
+                    local msg=peers.take(id,"market.in")
+                    s.ack=sale(msg and msg:match("^%d+|(.+)$"),s.ack)
+                    subscribers[id]=s
+                end
+            else ack=sale(wire,ack) end
             local body=encode(prices(state))
             if body=="" then return end
+            if peers then
+                if lastWire and body~=lastWire then state:UpdateAllStockBoards() end
+                for id,s in pairs(subscribers) do
+                    local value="M1 "..s.ack.." "..body
+                    if s.last~=value or now-lastSend>=1 then
+                        peers.publish(id,"market.out",string.format("%d|%s",math.floor(now*1000),value))
+                        s.last=value
+                    end
+                end
+                if now-lastSend>=1 then lastSend=now end
+                lastWire=body
+                return
+            end
             output="M1 "..ack.." "..body
             if lastWire and output~=lastWire then state:UpdateAllStockBoards() end
         else

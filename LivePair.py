@@ -14,7 +14,7 @@ from pathlib import Path
 from ItemWire import ItemDecoder, ItemEncoder, MAX_SNAPSHOT
 
 POSE = re.compile(rb"\d+(?: -?\d+\.\d{2}){4} [AB] (?:idle|walk|back|run|air)(?: -?\d+\.\d{2}){3}")
-CHANNELS = ("items", "look", "world", "action", "truck", "market", "dialogue", "npc", "cleanup", "logic", "machine")
+CHANNELS = ("items", "look", "world", "action", "truck", "market", "dialogue", "npc", "cleanup", "logic", "machine", "party")
 
 
 class NetworkLog:

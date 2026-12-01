@@ -193,7 +193,8 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
     local driver,driverAddress,heartbeat
     local serial = 0
     local lastError = ""
-    local function take(name)
+    local peers
+    local function diskTake(name)
         local path = mailbox .. "\\" .. name
         local f = io.open(path, "r")
         if not f then return end
@@ -201,6 +202,10 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
         f:close()
         os.remove(path)
         return line
+    end
+    local function take(name)
+        if peers and (name=="peer.pose" or name=="look.in") then return peers.take("2",name) end
+        return diskTake(name)
     end
     local function publish(name, value)
         local path = mailbox .. "\\" .. name
@@ -217,7 +222,7 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
     end
     local smooth=seat and scripts and dofile(scripts.."/SmoothPose.lua")()
     local contents=seat and dofile(scripts.."/ItemContents.lua")
-    local items,releaseItems,renderCargo
+    local items,releaseItems,renderCargo,lookupHeld
     local system=StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
     local gameplay=StaticFindObject("/Script/Engine.Default__GameplayStatics")
     local function playing() return (arranged or hosting) and not disconnected end
@@ -234,7 +239,20 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
             guestTimerPaused=true
         end
     end
-    local avatar,remoteActor,removeAvatar
+    local avatar,remoteActor,removeAvatar,party
+    if hosting then
+        peers=dofile(scripts.."/HostPeers.lua")(mailbox,diskTake,publish)
+        function peers.pose(id)
+            if id=="2" then return remoteActor and remoteActor() end
+            return party and party.actor(id)
+        end
+        function peers.location(id)
+            local a=peers.pose(id)
+            if a and a:IsValid() then return a:K2_GetActorLocation() end
+        end
+        _G.HydroPeers=peers
+        publish("multi.ready","1")
+    end
     local sessionMenu
     local truck=seat and dofile(scripts.."/StarterTruck.lua")(seat,take,publish,playing)
     local market=seat and dofile(scripts.."/Market.lua").start
@@ -242,7 +260,8 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
     local marketTick
     local dialogue
     if seat then
-        items,releaseItems,renderCargo=dofile(scripts.."/LooseItems.lua")(seat,mailbox,take,publish,contents,playing,gameEvents)
+        items,releaseItems,renderCargo,lookupHeld=dofile(scripts.."/LooseItems.lua")(seat,mailbox,take,publish,contents,playing,gameEvents)
+        party=dofile(scripts.."/PartyAvatars.lua")(seat,take,scripts,contents,truck.riding,truck.forget)
         avatar,remoteActor,removeAvatar=dofile(scripts.."/CoopAvatar.lua")(seat,take,publish,function(...)
             if not truck.riding() then smooth.push(...) end
         end,contents,gameEvents)
@@ -272,6 +291,7 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
             truck.release(remoteActor())
             if dialogue and dialogue.release then dialogue.release() end
             removeAvatar()
+            party.release()
             releaseItems(c)
         end
     end
@@ -313,6 +333,11 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
                 publish("menu-status.txt","main menu")
             end
             return
+        end
+        if peers then
+            local hadPrimary=peers.has("2")
+            peers.refresh()
+            if hadPrimary and not peers.has("2") then truck.forget(remoteActor()); removeAvatar() end
         end
         if take("peer-left") then
             disconnect("peer left",true)
@@ -475,7 +500,8 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
         if not ok then publish("terrain-error.txt",tostring(why)) end
         started=perf.mark("terrain",started)
         avatar(c,pawn,rec,pose)
-        truck.present(remoteActor())
+        party.tick(c,pawn,lookupHeld)
+        truck.present(remoteActor(),party.actor)
         perf.mark("avatar",started)
         perf.finishTick(tickStart)
     end
@@ -500,6 +526,7 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
         truck.render()
         if renderCargo then renderCargo(now) end
         if not truck.riding() then smooth.render() end
+        if party then party.render() end
         if walkUntil>now and not sessionMenu.blocked() then
             local c=gameplay:GetPlayerController(driver,0)
             if c.Pawn:IsValid() then c.Pawn:AddMovementInput(c.Pawn:GetActorForwardVector(),1.0,true) end

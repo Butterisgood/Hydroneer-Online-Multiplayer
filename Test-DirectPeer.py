@@ -29,8 +29,8 @@ def wait(check, processes=(), timeout=12):
     raise AssertionError("Timed out waiting for a direct-peer test condition")
 
 
-def game(root, process, seat):
-    profile = root / "HydroMultiplayer" / "Clients" / seat
+def game(root, process, seat, label=None):
+    profile = root / "HydroMultiplayer" / "Clients" / (label or seat)
     slot = profile / "Profile" / "Saved" / "SaveGames" / "World"
     slot.mkdir(parents=True)
     times = [wintypes.FILETIME() for _ in range(4)]
@@ -92,6 +92,8 @@ def main():
             first = b"101;0;0;" + b";".join(f"{i} BP_Fixture_C 0 0 0 -".encode() for i in range(1700))
             # Empty channels frequently wake after busy ones during real play.
             for channel in reversed(CHANNELS):
+                if channel == "party":
+                    continue
                 a = first if channel == "items" else b"host " + channel.encode()
                 b = b"guest " + channel.encode()
                 (host / (channel+".out")).write_bytes(a)
@@ -122,5 +124,66 @@ def main():
                 process.wait(timeout=5)
 
 
+def test_party():
+    with tempfile.TemporaryDirectory(prefix="Hydro-Party-") as tmp:
+        root = Path(tmp)
+        env = dict(os.environ, LOCALAPPDATA=tmp, PYTHONDONTWRITEBYTECODE="1")
+        processes = []
+        def launch(*args):
+            p = subprocess.Popen([sys.executable, *map(str,args)], env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            processes.append(p)
+            return p
+        try:
+            apps = [launch("-c", "import time; time.sleep(65)") for _ in range(5)]
+            host, *guests = [game(root,p,"B" if i else "A",str(i)) for i,p in enumerate(apps)]
+            (host / "multi.ready").touch()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.bind(("127.0.0.1",0))
+                port = sock.getsockname()[1]
+            script, invite = Path(__file__).with_name("DirectPeer.py"), root / "invite.json"
+            server = launch(script,"host","--pid",apps[0].pid,"--invite",invite,"--bind","127.0.0.1",
+                            "--address","127.0.0.1","--port", port)
+            wait(lambda: json.loads(invite.read_text())["port"] == port, (server,))
+            def join(i):
+                p = launch(script,"join","--pid",apps[i+1].pid,"--invite",invite)
+                wait(lambda: (guests[i]/"peer-id.txt").read_text()==str(i+2),(server,p))
+                return p
+            clients = [join(i) for i in range(3)]
+            wait(lambda: (host/"peers.txt").read_text()=="2 3 4")
+            pose = lambda i: f"1 {i}.00 0.00 0.00 0.00 B idle 0.00 0.00 0.00".encode()
+            for i,folder in enumerate(guests[:3]):
+                (folder/"pose.txt").write_bytes(pose(i))
+                (folder/"look.out").write_bytes(f"look|{i}".encode())
+                (folder/"action.out").write_text(f"reel {i}")
+                (host/"peers"/str(i+2)/"market.out").write_text(f"local {i}")
+            (host/"logic.out").write_text("broadcast")
+            for i,folder in enumerate(guests[:3]):
+                inbox = host/"peers"/str(i+2)
+                wait(lambda: (inbox/"action.in").read_text()==f"reel {i}" and (inbox/"peer.pose").read_bytes()==pose(i))
+                wait(lambda: (folder/"market.in").read_text()==f"local {i}" and (folder/"logic.in").read_text()=="broadcast")
+                expected = [str(j+2).encode()+b"~"+pose(j)+b"~"+f"look|{j}".encode().hex().encode() for j in range(3) if j!=i]
+                wait(lambda: (folder/"party.in").read_bytes()==b"P1|"+b";".join(expected))
+            (guests[0]/"disconnected.txt").touch()
+            clients[0].communicate(timeout=8)
+            wait(lambda: (host/"peers.txt").read_text()=="3 4",(server,*clients[1:]))
+            clients.append(join(3))
+            wait(lambda: (host/"peers.txt").read_text()=="3 4 5")
+            assert not (host/"peer-left").exists()
+            (host/"logic.out").write_text("still hosted")
+            wait(lambda: all((g/"logic.in").read_text()=="still hosted" for g in guests[1:]))
+            (host/"disconnected.txt").touch()
+            for p in (server,*clients[1:]):
+                output = p.communicate(timeout=10)[0]
+                assert p.returncode==0,output
+            print("Passed three simultaneous guests, isolated input, personalized output, party poses, leave, replacement and host shutdown.")
+        finally:
+            for p in processes:
+                if p.poll() is None:
+                    p.terminate()
+                p.wait(timeout=5)
+
+
 if __name__ == "__main__":
     main()
+    test_party()

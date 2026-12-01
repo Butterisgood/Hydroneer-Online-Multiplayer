@@ -27,6 +27,12 @@ assert(smelter.heights==2)
 local bar={AC_Heat={Heat=0},HeatUpdated=function(self,h) self.visual=h end}
 check(bar,"BP_BarIron_C","H20")
 assert(bar.visual==20)
+local fish={Type=0,AC_Heat={Heat=0},LoadFishType=function(self) self.meshType=self.Type end,
+    HeatUpdated=function(self,h) self.visualHeat=h end}
+check(fish,"BP_CaughtFish_C","F12,32.5")
+assert(fish.meshType==12 and fish.visualHeat==32.5)
+state.apply(fish,"BP_CaughtFish_C","F14,0")
+assert(fish.Type==12 and fish.AC_Heat.Heat==32.5)
 local stack={Amount=0,Stacks=0,CheckForCostumeChange=function(self) self.display=self.Amount end,
     SetStackMaterial=function(self) self.display=self.Stacks end}
 check(stack,"BP_ScoutGuildToken_C","N1500")

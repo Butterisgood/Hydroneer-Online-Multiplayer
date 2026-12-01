@@ -14,10 +14,18 @@ return function(c,seat,take,publish)
     local aiClass=StaticFindObject("/Script/AIModule.AIController")
     local poses=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/NpcPoses.lua")(StaticFindObject,LoadAsset,aiClass,FName("TargetNode"))
     local movement=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/NpcMovement.lua")(seat,session,take,publish,aiClass,poses)
-    local actors,queue={},{}
-    local nextScan,nextPoll,nextSend,serial,received,pulse=0,0,0,0,0,0
+    local actors,links={},{}
+    local nextScan,nextPoll,serial,pulse=0,0,0,0
     local lastRevision,scanNotBefore
-    local peerSession,peerSeen=nil,-10
+    local function forward(id,path,speaker,now,except)
+        serial=serial+1
+        for key,s in pairs(links) do
+            if key~=except and now-s.seen<2 and #s.queue<12 then
+                s.queue[#s.queue+1]={seq=serial,id=id,path=path,speaker=speaker,time=now}
+                s.nextSend=0
+            end
+        end
+    end
     local level,worldAddress,listener,controller="",nil,nil,c
     local lastByNpc={}
     local stats={localCount=0,remoteCount=0}
@@ -83,11 +91,7 @@ return function(c,seat,take,publish)
                         lastByNpc[id]={time=now,path=path,origin=seat}
                         stats.localCount=stats.localCount+1
                         record("native",id,path,speaker,r.audio)
-                        if now-peerSeen<2 and #queue<12 then
-                            serial=serial+1
-                            queue[#queue+1]={seq=serial,id=id,path=path,speaker=speaker,time=now}
-                            nextSend=0
-                        end
+                        forward(id,path,speaker,now)
                     end
                 end
             end
@@ -122,6 +126,7 @@ return function(c,seat,take,publish)
         -- when both players approach it within a fraction of a second.
         local other=actors[id]
         if other and valid(other.npc) and valid(other.audio) and not other.audio:IsPlaying() then other.npc:IdleSoundCooldown(10) end
+        return true
     end
     local function tick(pc)
         controller=pc
@@ -131,9 +136,8 @@ return function(c,seat,take,publish)
         local w=pc:GetWorld()
         local address=w:GetAddress()
         if worldAddress~=address then
-            actors,queue,lastByNpc={}, {},{}
-            level,worldAddress,nextScan,nextSend,listener=w:GetFName():ToString(),address,0,0,nil
-            peerSession,peerSeen=nil,-10
+            actors,links,lastByNpc={}, {},{}
+            level,worldAddress,nextScan,listener=w:GetFName():ToString(),address,0,nil
             lastRevision,scanNotBefore=nil,0
         end
         local revision=_G.HydroActorRevision and _G.HydroActorRevision("BP_NPC_C")
@@ -143,30 +147,39 @@ return function(c,seat,take,publish)
             nextScan=now+(revision and 24 or 8)
         end
         observe(now)
-        local wire=take("dialogue.in")
-        if wire and #wire<=650 then
-            local peer,world,ack,seq,id,speaker,path=wire:match("^D2|(%x+)|([%w_]+)|%d+|(%d+)|(%d+)|([%w_%-]+)|([^|]*)|([^|]*)$")
-            if peer and #peer==32 and world==level and #id<=96 then
-                if peerSession~=peer then
-                    if peerSession then queue={} end
-                    peerSession,received=peer,0
-                end
-                peerSeen=now
-                if queue[1] and queue[1].seq==tonumber(ack) then table.remove(queue,1); nextSend=0 end
-                seq=tonumber(seq)
-                if seq>received and #speaker<=128 and not speaker:find("%c") and voicePath(path) then
-                    hear(id,path,speaker,now)
-                    received,nextSend=seq,0
+        local peers=seat=="A" and _G.HydroPeers
+        for key in pairs(links) do if peers and not peers.has(key) then links[key]=nil end end
+        for _,key in ipairs(peers and peers.ids() or {"pair"}) do
+            local s=links[key] or {queue={},received=0,seen=-10,nextSend=0}
+            links[key]=s
+            local queue=s.queue
+            local wire
+            if peers then wire=peers.take(key,"dialogue.in") else wire=take("dialogue.in") end
+            if wire and #wire<=650 then
+                local peer,world,ack,seq,id,speaker,path=wire:match("^D2|(%x+)|([%w_]+)|%d+|(%d+)|(%d+)|([%w_%-]+)|([^|]*)|([^|]*)$")
+                if peer and #peer==32 and world==level and #id<=96 then
+                    if s.session~=peer then
+                        if s.session then queue={}; s.queue=queue end
+                        s.session,s.received=peer,0
+                    end
+                    s.seen=now
+                    if queue[1] and queue[1].seq==tonumber(ack) then table.remove(queue,1); s.nextSend=0 end
+                    seq=tonumber(seq)
+                    if seq>s.received and #speaker<=128 and not speaker:find("%c") and voicePath(path) then
+                        if hear(id,path,speaker,now) and peers then forward(id,path,speaker,now,key) end
+                        s.received,s.nextSend=seq,0
+                    end
                 end
             end
-        end
-        while queue[1] and now-queue[1].time>2.5 do table.remove(queue,1) end
-        if now>=nextSend then
-            local q=queue[1]
-            pulse=pulse+1
-            publish("dialogue.out",table.concat({"D2",session,level,pulse,received,q and q.seq or 0,
-                q and q.id or "-",q and q.speaker or "-",q and q.path or "-"},"|"))
-            nextSend=now+0.3
+            while queue[1] and now-queue[1].time>2.5 do table.remove(queue,1) end
+            if now>=s.nextSend then
+                local q=queue[1]
+                pulse=pulse+1
+                local packet=table.concat({"D2",session,level,pulse,s.received,q and q.seq or 0,
+                    q and q.id or "-",q and q.speaker or "-",q and q.path or "-"},"|")
+                if peers then peers.publish(key,"dialogue.out",packet) else publish("dialogue.out",packet) end
+                s.nextSend=now+0.3
+            end
         end
     end
     local function move(pc)

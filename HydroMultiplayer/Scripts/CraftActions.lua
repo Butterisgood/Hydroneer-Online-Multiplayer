@@ -159,7 +159,8 @@ return function(seat,actions,tracked,byAddress,publish,playing)
         local p,q=a:K2_GetActorLocation(),b:K2_GetActorLocation()
         return (p.X-q.X)^2+(p.Y-q.Y)^2+(p.Z-q.Z)^2<=limit^2
     end
-    function api.perform(verb,id,toolId,c,peer,held,tick)
+    function api.perform(verb,id,toolId,c,peer,held,tick,owner)
+        owner=owner or "B"
         local dst,tool=tracked[id],tracked[toolId]
         if not dst or not valid(dst.actor) or dst.actor:IsActorBeingDestroyed() or dst.owner~="-" or held==id
             or not dst.actor["PaidFor?"] or valid(dst.actor.BeingStoredBy) then return "unavailable" end
@@ -169,9 +170,9 @@ return function(seat,actions,tracked,byAddress,publish,playing)
         if toolId~=0 then
             if not tool or not valid(tool.actor) or tool.actor:IsActorBeingDestroyed() or held==toolId
                 or not tool.actor["PaidFor?"] or toolId==id then return "unavailable" end
-            local recentGrindDrop=verb=="grind_gem" and tool.owner=="-" and tick and tool.lastGuestTick
+            local recentGrindDrop=verb=="grind_gem" and tool.owner=="-" and (tool.lastGuestOwner or "B")==owner and tick and tool.lastGuestTick
                 and tick>=tool.lastGuestTick and tick-tool.lastGuestTick<=20
-            if tool.owner~="B" and not recentGrindDrop then return tool.owner=="-" and "wait" or "unavailable" end
+            if tool.owner~=owner and not recentGrindDrop then return tool.owner=="-" and "wait" or "unavailable" end
             if not within(tool.actor,dst.actor,650) then return "out_of_reach" end
         end
         local product

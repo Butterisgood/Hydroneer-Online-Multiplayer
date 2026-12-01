@@ -175,7 +175,7 @@ return function(seat,take,publish,tracked,byAddress,playing,belts)
         if released or not playing() or now-lastCheck<0.10 then return end
         lastCheck=now
         if host then
-            belts.acknowledge(take("machine.in"))
+            if not _G.HydroPeers then belts.acknowledge(take("machine.in")) end
         else
             local wire=take("machine.in")
             local rev,body
@@ -216,7 +216,7 @@ return function(seat,take,publish,tracked,byAddress,playing,belts)
             revision=revision+1
             -- Both transports keep only the newest unread mailbox. A later
             -- piston sample must still contain any unacknowledged belt change.
-            publish("machine.out","M "..revision..";"..table.concat(rows)..belts.payload(beltKeyframe))
+            publish("machine.out","M "..revision..";"..table.concat(rows)..belts.payload(beltKeyframe or _G.HydroPeers~=nil))
             lastSend=now
         end
     end

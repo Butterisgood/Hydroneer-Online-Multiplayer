@@ -46,14 +46,17 @@ local function styleFrom(token)
     if i==#fields then return style end
 end
 return function(seat,take,publish,smooth,contents,gameEvents)
+    local fishing=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/FishingBobber.lua")
+    local peerBobber,shownBobber
     local avatar,styled,carried,prop,remoteStyle,lastLook,peerLook,ownPawn
     local ownStyle,heldAddress,meshName
     local heldClass="none"
     local nextStyleAt,nextReportAt=0,0
     local action,actionSeq,lastMontage,lastTime="none",0,nil,0
     local seenUse,peerClass,peerAction,peerSeq=nil,nil,nil,nil
-    gameEvents.onStyleChanged(function() nextStyleAt=0 end)
+    if gameEvents then gameEvents.onStyleChanged(function() nextStyleAt=0 end) end
     local function detach()
+        shownBobber=nil
         if valid(avatar) and valid(prop) then avatar:UpdateProxyItem(prop,false) end
         if valid(prop) then prop:K2_DestroyActor() end
         if carried and valid(carried.actor) then carried.actor:SetActorHiddenInGame(false) end
@@ -99,8 +102,7 @@ return function(seat,take,publish,smooth,contents,gameEvents)
             end
         end
     end
-    return function(c,pawn,rec,pose)
-        local now,address=os.clock(),pawn:GetAddress()
+    local function publishLocalLook(c,pawn,address,now)
         if ownPawn~=address then
             ownPawn=address
             nextStyleAt,heldAddress,lastMontage=0,nil,nil
@@ -137,11 +139,23 @@ return function(seat,take,publish,smooth,contents,gameEvents)
             lastMontage,lastTime=addr,t
         else lastMontage=nil end
         local look=ownStyle.."|"..heldClass.."|"..action.."|"..actionSeq
+        if heldClass=="BP_Rod_C" then look=look..fishing.capture(held) end
         if look~=lastLook then publish("look.out",look); lastLook=look end
-        local incoming=take("look.in")
+    end
+    return function(c,pawn,rec,pose,incoming)
+        local now,address=os.clock(),pawn:GetAddress()
+        if take then
+            publishLocalLook(c,pawn,address,now)
+            incoming=take("look.in")
+        else
+            ownPawn=address
+        end
         if incoming then
-            local style,cl,act,n=incoming:match("^([^|]+)|([%w_]+)|(%a+)|(%d+)$")
-            if style then peerLook,peerClass,peerAction,peerSeq=style,cl,act,tonumber(n) end
+            local style,cl,act,n,extra=incoming:match("^([^|]+)|([%w_]+)|(%a+)|(%d+)(.*)$")
+            if style and (extra=="" or (cl=="BP_Rod_C" and extra:sub(1,1)=="|")) then
+                peerLook,peerClass,peerAction,peerSeq=style,cl,act,tonumber(n)
+                peerBobber=cl=="BP_Rod_C" and fishing.decode(extra) or nil
+            end
         end
         if pose and (not valid(avatar) or styled~=ownPawn) then
             detach()
@@ -166,18 +180,23 @@ return function(seat,take,publish,smooth,contents,gameEvents)
             end
         end
         showHeld(c,rec)
+        if rec and rec.class=="BP_Rod_C" and valid(prop) and shownBobber~=peerBobber then
+            fishing.apply(prop,peerBobber,shownBobber)
+            shownBobber=peerBobber
+        end
         if pose then
             avatar.CharacterMovement.Velocity=pose.velocity
             avatar.RootComponent.ComponentVelocity=pose.velocity
             avatar.CharacterMovement.MovementMode=pose.state=="air" and 3 or 1
             smooth(avatar,c,pose.seq,pose.loc,pose.yaw)
-            if now>=nextReportAt then
+            if publish and now>=nextReportAt then
                 nextReportAt=now+0.25
                 meshName=meshName or avatar.Mesh.SkeletalMesh:GetFullName()
                 local p=avatar:K2_GetActorLocation()
                 publish("applied.txt",string.format("%s %.2f %.2f %.2f %s %s %s",pose.seq,p.X,p.Y,p.Z,meshName,pose.seat,pose.state))
             end
         end
+        if not take then return end
         local appearanceRequest=take("appearance.request")
         if appearanceRequest then
             local a=avatar.Mesh:GetAnimInstance()
@@ -202,5 +221,6 @@ return function(seat,take,publish,smooth,contents,gameEvents)
         detach()
         if valid(avatar) then avatar:K2_DestroyActor() end
         avatar=nil
+        peerLook,remoteStyle,peerBobber,peerSeq,peerClass,seenUse=nil,nil,nil,nil,nil,nil
     end
 end

@@ -5,19 +5,15 @@ local function valid(o) return o and o:IsValid() end
 local function same(a,b) return valid(a) and valid(b) and a:GetAddress()==b:GetAddress() end
 local function bit(b) return b and 1 or 0 end
 local function angle(a,b,t) return a+((b-a+180)%360-180)*t end
-local wheels=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/TruckWheels.lua")
-local function snapshot(v,stamp)
+local function snapshot(wheels,none,v,stamp)
     local p,r=v:K2_GetActorLocation(),v:K2_GetActorRotation()
-    local s=v.Body:GetPhysicsLinearVelocity(FName("None"))
-    local w=v.Body:GetPhysicsAngularVelocityInDegrees(FName("None"))
+    local s=v.Body:GetPhysicsLinearVelocity(none)
+    local w=v.Body:GetPhysicsAngularVelocityInDegrees(none)
     local body={p.X,p.Y,p.Z,r.Pitch,r.Yaw,r.Roll,v.Fuel,v.SteeringAngle,bit(v.bHeadlightsOn),s.X,s.Y,s.Z,bit(v.bIgnition),w.X,w.Y,w.Z,stamp}
     wheels.capture(v,body)
     return body
 end
-local function decode(line)
-    if not line or #line>640 then return end
-    local format,seq,crouch,claim,active,ack,owner,base,data=line:match("^T([45]) (%d+) ([01]) (%d+) ([01]) (%d+) ([AB%-]) (%S+) (.+)$")
-    if not seq then return end
+local function parseAnchor(base)
     local anchor
     if base~="-" then
         anchor={}
@@ -28,6 +24,14 @@ local function decode(line)
         end
         if #anchor~=6 then return end
     end
+    return anchor, true
+end
+local function decode(line)
+    if not line or #line>640 then return end
+    local format,seq,crouch,claim,active,ack,owner,base,data=line:match("^T([45]) (%d+) ([01]) (%d+) ([01]) (%d+) ([AB%-]) (%S+) (.+)$")
+    if not seq then return end
+    local anchor,ok=parseAnchor(base)
+    if not ok then return end
     local values={}
     if data~="-" then
         for field in data:gmatch("%S+") do
@@ -43,10 +47,15 @@ local function decode(line)
         end
     end
     return {seq=tonumber(seq),crouch=crouch=="1",claim=tonumber(claim),active=active=="1",
-        ack=tonumber(ack),owner=owner,anchor=anchor,body=values[1] and values or nil}
+        ack=tonumber(ack),owner=owner,anchor=anchor,base=base,body=values[1] and values or nil}
 end
 return function(seat,take,publish,playing)
-    local peer=seat=="A" and "B" or "A"
+    local wheels=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/TruckWheels.lua")
+    local none=FName("None")
+    local host=seat=="A"
+    local peers=host and _G.HydroPeers
+    local peer=host and (peers and "P2" or "B") or "A"
+    local selfId=seat
     local game=StaticFindObject("/Script/Engine.Default__GameplayStatics")
     local highlight=StaticFindObject("/Game/WorldObj/Items/BPFL_Item.Default__BPFL_Item_C")
     local movement=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/TruckMotion.lua")()
@@ -54,10 +63,10 @@ return function(seat,take,publish,playing)
     local truckRevision
     local fleet={}
     local owner,claim,ack,localWasDriving="-",0,0,false
-    local lastPeer=-1
-    local lastSeen,remoteCrouch,target,lastRender=0,false,nil,nil
-    local ignoredClaim,release,contactUntil=0,nil,0
-    local rider,anchor,seatTruck,seatActor,controller,suppressed
+    local lastSeen,target,lastRender=0,nil,nil
+    local release,contactUntil=nil,0
+    local remotes,riders={},{}
+    local seatTruck,seatActor,controller,suppressed
     local tickSource,basedCharacter,basedVehicle
     local previousWheels
     local function onBed(char)
@@ -83,8 +92,8 @@ return function(seat,take,publish,playing)
             fleet,v,truckRevision={},nil,nil
             owner,localWasDriving,target,release="-",false,nil,nil
             movement.reset()
-            rider,anchor,seatTruck,seatActor,suppressed=nil,nil,nil,nil,false
-            lastSeen,lastRender,remoteCrouch=now,nil,false
+            remotes,riders,seatTruck,seatActor,suppressed={},{},nil,nil,false
+            lastSeen,lastRender=now,nil
         end
         local revision=_G.HydroActorRevision and _G.HydroActorRevision("BP_HydroTruck_C")
         if now>=nextScan or revision~=truckRevision then
@@ -126,7 +135,7 @@ return function(seat,take,publish,playing)
         v:K2_SetActorLocationAndRotation({X=b[1],Y=b[2],Z=b[3]},
             {Pitch=b[4],Yaw=b[5],Roll=b[6]},false,{},true)
     end
-    local function bedRender(t)
+    local function bedRender(rider,anchor,t)
         if not valid(rider) or not anchor then return end
         local root=rider.RootComponent
         local p,r=root.RelativeLocation,root.RelativeRotation
@@ -136,7 +145,7 @@ return function(seat,take,publish,playing)
     local function gateHint()
         if not valid(controller) or not valid(controller.HUD) then return end
         local looking=same(controller.LastThingLookingAt,v)
-        local block=owner==peer and looking
+        local block=owner~="-" and owner~=selfId and looking
         if block and controller.HUD.VehicleTipBox:IsVisible() then controller.HUD:VehicleTipBoxShow(false)
         elseif suppressed and not block and looking and owner=="-" then controller.HUD:VehicleTipBoxShow(true) end
         suppressed=block
@@ -147,7 +156,10 @@ return function(seat,take,publish,playing)
         local dt=lastRender and math.max(0,now-lastRender) or 1
         lastRender=now
         local t=1-math.exp(-dt/0.045)
-        bedRender(t)
+        for id,rider in pairs(riders) do
+            local r=remotes[id]
+            if r then bedRender(rider,r.anchor,t) end
+        end
         gateHint()
     end
     local function orderMovement(char)
@@ -179,7 +191,7 @@ return function(seat,take,publish,playing)
         end
     end
     local function bump(c,char,now)
-        if not target or owner~=peer or now<contactUntil or not same(c.Pawn,char) or onBed(char) then return end
+        if not target or owner=="-" or owner==selfId or now<contactUntil or not same(c.Pawn,char) or onBed(char) then return end
         local vx,vy=target[10],target[11]
         local speed=math.sqrt(vx*vx+vy*vy)
         if speed<100 then return end
@@ -199,127 +211,214 @@ return function(seat,take,publish,playing)
         char.CharacterMovement:AddImpulse({X=vx/speed*delta,Y=vy/speed*delta,Z=math.min(speed*0.40,360)},true)
         publish("truck-impact.txt",string.format("%d %.1f %.1f %.1f %.1f",seq,vx,vy,at.X,at.Y))
     end
+    local function state(id)
+        local r=remotes[id]
+        if not r then r={seq=-1,ack=0}; remotes[id]=r end
+        return r
+    end
+    local function updateState(r,p,now)
+        r.seq,r.crouch,r.anchor,r.base,r.seen=p.seq,p.crouch,p.anchor,p.base,now
+    end
+    local function releaseDriver()
+        if target and valid(v) then
+            place()
+            v:FreezePhysics(false)
+            v.Body:SetPhysicsLinearVelocity({X=target[10],Y=target[11],Z=target[12]},false,FName("None"))
+            v.Body:SetPhysicsAngularVelocityInDegrees({X=target[14],Y=target[15],Z=target[16]},false,FName("None"))
+        end
+        owner,target="-",nil
+        movement.reset()
+    end
+    local function hostGuest(id,p,now)
+        local r=state(id)
+        if p and p.seq>r.seq then
+            updateState(r,p,now)
+            if valid(v) then
+                if p.claim>r.ack then
+                    r.ack=p.claim
+                    if owner=="-" and p.active and p.body then owner=id end
+                end
+                if owner==id and p.claim==r.ack then
+                    if p.body then mirror(p.body) end
+                    if not p.active then releaseDriver() end
+                end
+            end
+        end
+        if not r.seen or now-r.seen>2 then
+            r.anchor,r.crouch,r.base=nil,false,"-"
+            if owner==id then releaseDriver() end
+        end
+    end
+    local function receiveHost(now)
+        local wire=take("truck.in")
+        if not wire then return end
+        local me,driver,others,core=wire:match("^U1;([1-9]%d*);([%w%-]+);([^;]*);(.+)$")
+        if me and (#me>15 or (driver~="A" and driver~="-" and not driver:match("^P[1-9]%d*$"))) then return end
+        local p=decode(core or wire)
+        local r=state("A")
+        if not p or p.seq<=r.seq then return end
+        updateState(r,p,now)
+        if me then
+            selfId="P"..me
+            local present={A=true}
+            for entry in others:gmatch("[^|]+") do
+                local id,crouch,base=entry:match("^(P[1-9]%d*):([01]):([%-,%d.]+)$")
+                if id and id~=selfId then
+                    local anchor,ok=parseAnchor(base)
+                    if ok then
+                        local other=state(id)
+                        other.crouch,other.anchor=crouch=="1",anchor
+                        present[id]=true
+                    end
+                end
+            end
+            for id in pairs(remotes) do if not present[id] then remotes[id]=nil end end
+        end
+        owner,ack,lastSeen=driver or p.owner,p.ack,now
+        return p
+    end
     local function tick(c,char)
         controller=c
         local now=game:GetRealTimeSeconds(c)
         resolve(c,now)
         orderMovement(char)
-        local packet=decode(take("truck.in"))
-        if packet and packet.seq>lastPeer then
-            lastSeen,lastPeer,remoteCrouch,anchor=now,packet.seq,packet.crouch,packet.anchor
-        else packet=nil end
-        if now-lastSeen>2 then anchor=nil; remoteCrouch=false end
         local driving=same(c.Pawn,v)
         if driving and not localWasDriving then claim=claim+1; release=nil end
-        if localWasDriving and not driving and valid(v) then release=snapshot(v,now) end
-        local function eject()
-            c:ExitVehicle(v)
-            driving=false
-        end
-        if seat=="A" then
-            if owner=="B" and driving then eject() end
+        if localWasDriving and not driving and valid(v) then release=snapshot(wheels,none,v,now) end
+        if host then
+            if driving and owner~="-" and owner~="A" then c:ExitVehicle(v); driving=false end
             if driving then owner="A"; target=nil
             elseif owner=="A" then owner="-" end
-            if packet and valid(v) then
-                if packet.claim>ack then
-                    ack=packet.claim
-                    if owner~="A" and packet.active and packet.body then owner="B"
-                    else ignoredClaim=ack end
-                end
-                if owner=="B" and packet.claim==ack and packet.claim~=ignoredClaim then
-                    mirror(packet.body)
-                    if not packet.active then
-                        owner="-"
-                        if target then
-                            place()
-                            if target[10]^2+target[11]^2+target[12]^2>16 then
-                                v:FreezePhysics(false)
-                                v.Body:SetPhysicsLinearVelocity({X=target[10],Y=target[11],Z=target[12]},false,FName("None"))
-                                v.Body:SetPhysicsAngularVelocityInDegrees({X=target[14],Y=target[15],Z=target[16]},false,FName("None"))
-                            end
-                        end
-                        target=nil
+            if peers then
+                for id in pairs(remotes) do
+                    if not peers.has(id:sub(2)) then
+                        if owner==id then releaseDriver() end
+                        remotes[id]=nil
                     end
                 end
+                for _,id in ipairs(peers.ids()) do
+                    hostGuest("P"..id,decode(peers.take(id,"truck.in")),now)
+                end
+            else
+                hostGuest("B",decode(take("truck.in")),now)
             end
-            if owner=="B" and now-lastSeen>2 then owner="-"; ignoredClaim=ack; target=nil end
         else
-            if packet then owner,ack=packet.owner,packet.ack end
-            if driving and (owner=="A" or (ack>=claim and owner~="B") or now-lastSeen>2) then eject() end
-            if driving then target=nil
-            elseif packet and packet.body and (owner~="B" or ack~=claim) then
-                release=nil
-                mirror(packet.body)
+            local p=receiveHost(now)
+            if driving and ((owner~="-" and owner~=selfId) or (ack>=claim and owner~=selfId) or now-lastSeen>2) then
+                c:ExitVehicle(v); driving=false
             end
-            if now-lastSeen>2 then owner="-"; target=nil end
+            if driving then target=nil
+            elseif p and p.body and (owner~=selfId or ack~=claim) then
+                release=nil; mirror(p.body)
+            end
+            if now-lastSeen>2 then owner,target,remotes="-",nil,{} end
         end
         localWasDriving=driving
         bump(c,char,now)
         seq=seq+1
         local b
         if valid(v) then
-            if seat=="A" then b=owner=="B" and target or snapshot(v,now)
-            elseif driving then b=snapshot(v,now)
-            elseif release then b=release end
+            if host then b=(owner~="-" and owner~="A") and target or snapshot(wheels,none,v,now)
+            elseif driving then b=snapshot(wheels,none,v,now)
+            else b=release end
         end
         local nums={}
         if b then for i,n in ipairs(b) do nums[i]=string.format("%.5f",n) end end
-        local format=b and not b[25] and "T4" or "T5"
-        publish("truck.out",string.format("%s %d %d %d %d %d %s %s %s",format,seq,bit(char.bIsCrouched),claim,
-            bit(driving),ack,owner,driving and "-" or bedPose(char),b and table.concat(nums," ") or "-"))
-    end
-    local function riding() return valid(v) and (owner==peer or anchor~=nil) end
-    local function present(a)
-        if not valid(a) then return end
-        if a.bIsCrouched~=remoteCrouch then
-            a.bIsCrouched=remoteCrouch
-            a:OnRep_IsCrouched()
+        local base=driving and "-" or bedPose(char)
+        local fmt=b and not b[25] and "T4" or "T5"
+        local head=string.format("%s %d %d %d %d ",fmt,seq,bit(char.bIsCrouched),claim,bit(driving))
+        local tail=" "..base.." "..(b and table.concat(nums," ") or "-")
+        if peers then
+            local extras={}
+            for _,id in ipairs(peers.ids()) do
+                local r=remotes["P"..id]
+                extras[#extras+1]="P"..id..":"..bit(r.crouch)..":"..(r.base or "-")
+            end
+            local roster=table.concat(extras,"|")
+            for _,id in ipairs(peers.ids()) do
+                local key="P"..id
+                local packet=head..remotes[key].ack.." "..(owner==key and "B" or owner=="-" and "-" or "A")..tail
+                peers.publish(id,"truck.out","U1;"..id..";"..owner..";"..roster..";"..packet)
+            end
+        else
+            local wireOwner=owner
+            if owner:sub(1,1)=="P" then wireOwner=owner==selfId and "B" or "-" end
+            publish("truck.out",head..(host and remotes.B.ack or ack).." "..wireOwner..tail)
         end
-        local driver=owner==peer and valid(v)
-        if valid(seatTruck) and (not driver or not same(seatActor,a)) then
-            -- A mirrored truck has no local driving controller. Native detach
-            -- can then remove slot zero without possessing the observer's pawn.
+    end
+    local function riding(id)
+        local key=id and "P"..id or peer
+        local r=remotes[key]
+        return valid(v) and (owner==key or (r and r.anchor~=nil))
+    end
+    local function detachDriver()
+        if valid(seatTruck) and valid(seatActor) then
             seatTruck.PlayerController=seatActor.Controller
             seatTruck:DetachPawnFromVehicle()
-            seatTruck.bCanHighlight=true
             seatActor:SetActorEnableCollision(false)
-            seatTruck,seatActor=nil,nil
         end
-        if not driver and a["InVehicle?"] and valid(a.CurrentVehicle) then
-            local old=a.CurrentVehicle
-            old.PlayerCharacter=a
-            old:PostPlayerAttached(false)
-            a:K2_DetachFromActor(1,1,1)
+        if valid(seatTruck) then seatTruck.bCanHighlight=true end
+        seatTruck,seatActor=nil,nil
+    end
+    local function present(primary,partyActor)
+        local function avatar(id)
+            if id==peer then return primary end
+            if partyActor and id:sub(1,1)=="P" then return partyActor(id:sub(2)) end
         end
-        if rider and (not anchor or driver or not same(rider,a)) then
-            if valid(rider) then rider:K2_DetachFromActor(1,1,1) end
-            rider=nil
+        local driver
+        if owner~="-" and owner~=selfId and valid(v) then driver=avatar(owner) end
+        if seatTruck and (not valid(driver) or not same(driver,seatActor) or not same(seatTruck,v)) then detachDriver() end
+        for id,rider in pairs(riders) do
+            local r=remotes[id]
+            if not r or not r.anchor or id==owner or not same(avatar(id),rider) then
+                if valid(rider) then rider:K2_DetachFromActor(1,1,1) end
+                riders[id]=nil
+            end
         end
-        if driver and not same(seatActor,a) then
+        if valid(driver) and not same(driver,seatActor) then
             if valid(highlight) then highlight:ForceStopHighlight(controller,v,controller) end
             if same(controller.LastThingLookingAt,v) then controller:UnhighlightObject() end
             v.bCanHighlight=false
-            v.PlayerCharacter=a
-            v.PlayerController=a.Controller
-            v:AttachPawnToVehicle(a,0)
+            v.PlayerCharacter=driver
+            v.PlayerController=driver.Controller
+            v:AttachPawnToVehicle(driver,0)
             v:PostPlayerAttached(true)
-            a:SetActorEnableCollision(false)
-            seatTruck,seatActor=v,a
-        elseif not driver and anchor and valid(v) and not same(rider,a) then
-            a:K2_AttachToComponent(v.Body,FName("None"),1,1,1,false)
-            rider=a
-            bedRender(1)
+            driver:SetActorEnableCollision(false)
+            seatTruck,seatActor=v,driver
+        end
+        for id,r in pairs(remotes) do
+            local a=avatar(id)
+            if valid(a) then
+                if a.bIsCrouched~=(r.crouch==true) then a.bIsCrouched=r.crouch==true; a:OnRep_IsCrouched() end
+                if id~=owner then
+                    if a["InVehicle?"] and valid(a.CurrentVehicle) then
+                        local old=a.CurrentVehicle; old.PlayerCharacter=a; old:PostPlayerAttached(false)
+                        a:K2_DetachFromActor(1,1,1)
+                    end
+                    if r.anchor and valid(v) and not riders[id] then
+                        a:K2_AttachToComponent(v.Body,FName("None"),1,1,1,false)
+                        riders[id]=a
+                        bedRender(a,r.anchor,1)
+                    end
+                end
+            end
         end
     end
-    local function release(a)
+    local function forget(a)
+        if same(a,seatActor) then detachDriver() end
+        for id,rider in pairs(riders) do
+            if same(a,rider) then rider:K2_DetachFromActor(1,1,1); riders[id]=nil end
+        end
+    end
+    local function releaseSession()
         local mirrored=target~=nil
-        owner,target,anchor="-",nil,nil
-        present(a)
+        owner,target,remotes="-",nil,{}
+        present(nil)
         if valid(basedCharacter) and valid(basedVehicle) then
             basedCharacter.CharacterMovement:RemoveTickPrerequisiteActor(basedVehicle)
         end
         if mirrored and valid(v) then v:FreezePhysics(false) end
         if suppressed and valid(controller) and valid(v) then gateHint() end
     end
-    return {tick=tick,render=render,present=present,riding=riding,release=release}
+    return {tick=tick,render=render,present=present,riding=riding,release=releaseSession,forget=forget}
 end

@@ -9,6 +9,7 @@ return function(seat,take,publish)
     local serial,received,tick=0,0,0
     local plotRevision,nextScan=nil,1
     local previous,lastFrame
+    local subscribers={}
     local radius=6
     local width=radius*2+1
     local function key(x,y,z) return x..","..y..","..z end
@@ -132,6 +133,27 @@ return function(seat,take,publish)
             if not zone then previous=nil
             elseif not previous or zone.name~=previous.name or zone.loaded~=previous.loaded
                 or zone.x~=previous.x or zone.y~=previous.y or zone.z~=previous.z or tick%16==1 then observe(zone) end
+        end
+        local peers=seat=="A" and _G.HydroPeers
+        if peers then
+            -- Each late join starts from the same seed save. Replay its ordered
+            -- voxel edits using an independent cursor for every guest.
+            for id in pairs(subscribers) do if not peers.has(id) then subscribers[id]=nil end end
+            for _,id in ipairs(peers.ids()) do
+                local s=subscribers[id] or {ack=0,received=0}
+                subscribers[id]=s
+                local msg=peers.take(id,"world.in")
+                if msg then
+                    local ack,seq,body=msg:match("^%d+ (%d+) (%d+) ?(.*)$")
+                    ack,seq=tonumber(ack),tonumber(seq)
+                    if ack==s.ack+1 and ack<=serial then s.ack=ack end
+                    if seq==s.received+1 and apply(body) then s.received=seq end
+                end
+                local first=queue[s.ack+1]
+                local frame=s.received.." "..(first and (first.seq.." "..first.line) or "0")
+                if frame~=s.last or tick%20==0 then peers.publish(id,"world.out",tick.." "..frame); s.last=frame end
+            end
+            return
         end
         local msg=take("world.in")
         if msg then

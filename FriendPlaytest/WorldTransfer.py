@@ -141,6 +141,7 @@ class WorldServer:
         self.stopping = threading.Event()
         self.lock = threading.Lock()
         self.active = {}
+        self.handshakes = threading.BoundedSemaphore(4)
         self.code = None
 
     def __enter__(self):
@@ -158,7 +159,7 @@ class WorldServer:
         try:
             self.listener.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
             self.listener.bind((self.bind, self.port))
-            self.listener.listen(4)
+            self.listener.listen()
             self.listener.settimeout(0.25)
             self.code = _code(self.address,self.listener.getsockname()[1],certificate.fingerprint(hashes.SHA256()),self.secret)
             self.thread = threading.Thread(target=self._listen,daemon=True)
@@ -170,15 +171,20 @@ class WorldServer:
 
     def _listen(self):
         while not self.stopping.is_set():
+            if not self.handshakes.acquire(timeout=0.25):
+                continue
             try:
                 raw, _ = self.listener.accept()
             except socket.timeout:
+                self.handshakes.release()
                 continue
             except OSError:
+                self.handshakes.release()
                 return
             with self.lock:
-                if len(self.active) >= 4 or self.stopping.is_set():
+                if self.stopping.is_set():
                     raw.close()
+                    self.handshakes.release()
                     continue
                 connection = self.context.wrap_socket(raw,server_side=True,do_handshake_on_connect=False)
                 thread = threading.Thread(target=self._serve,args=(connection,),daemon=True)
@@ -186,12 +192,15 @@ class WorldServer:
                 thread.start()
 
     def _serve(self, connection):
+        authenticated = False
         try:
             with connection:
                 connection.settimeout(8)
                 connection.do_handshake()
                 if not hmac.compare_digest(_read_exact(connection,32),self.secret):
                     return
+                authenticated = True
+                self.handshakes.release()
                 connection.sendall(struct.pack("!I",len(self.payload)) + self.payload)
                 # An authenticated guest can be hashing an existing cache entry.
                 connection.settimeout(300)
@@ -212,6 +221,8 @@ class WorldServer:
         except (OSError, EOFError, ValueError):
             pass # A cancelled download can resume from its last persisted byte.
         finally:
+            if not authenticated:
+                self.handshakes.release()
             with self.lock:
                 self.active.pop(connection, None)
 

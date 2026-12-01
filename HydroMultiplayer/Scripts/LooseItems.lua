@@ -9,7 +9,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
     local resourceCount=0
     local lastHeld, intentVersion = nil, 0
     local releases,acquisitions,pendingActors={},{},{}
-    local acquireSerial,acquireAck=0,0
+    local acquireSerial=0
     local none = FName("None")
     local structures=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/Structures.lua")(seat)
     local machines=seat=="B" and dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/MachineAuthority.lua")()
@@ -18,7 +18,38 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
     local logic=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/LogicControls.lua")(seat,take,publish,tracked,byAddress,playing)
     local cleanup
     local holders=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/HolderActions.lua")()
-    local actions=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/ContainerActions.lua")(seat,take,publish,contents,tracked)
+    local makeActions=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/ContainerActions.lua")
+    local actions=makeActions(seat,take,publish,contents,tracked)
+    local legacy={owner="B",actions=actions,acquireAck=0,intentAck=0}
+    local sessions,heldByOwner={},{}
+    local party=seat=="A" and _G.HydroPeers
+    local function syncSessions()
+        local ids=party.ids()
+        local present={}
+        for _,id in ipairs(ids) do
+            present[id]=true
+            if not sessions[id] then
+                local function read(name) return party.take(id,name) end
+                local function send(name,value) return party.publish(id,name,value) end
+                local function report(name,value)
+                    if name:match("%.out$") then send(name,value)
+                    else publish(name,value) end
+                end
+                sessions[id]={id=id,owner="P"..id,actions=makeActions(seat,read,report,contents,tracked),
+                    cleanup=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/Cleanup.lua")(seat,read,report,playing),
+                    acquireAck=0,intentAck=0,new=true}
+            end
+        end
+        for id,s in pairs(sessions) do
+            if not present[id] then
+                local held=heldByOwner[s.owner]
+                if held then held.lastGuestTick=-100; held.forceSample=true end
+                sessions[id]=nil
+            end
+        end
+        return ids
+    end
+    local fishing=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/FishingCatch.lua")(seat,actions,tracked,byAddress,publish,playing)
     local craft=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/CraftActions.lua")(seat,actions,tracked,byAddress,publish,playing)
     local resourceBase,rawBase
     local priorRaw={}
@@ -118,6 +149,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         tracked[id],byAddress[r.address]=r,id
         if r.resource then resourceCount=resourceCount+1 end
         craft.guard(r)
+        fishing.register(r)
         logic.register(id,r)
         presentation.register(id,r)
         if machines and not r.resource and structures.isPlaced(r) then machines.guard(r.actor,r) end
@@ -321,11 +353,11 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
     end
     -- The store creates a separate actor in the shopper's hand. In creative
     -- worlds the host can authorize that copy without a currency transaction.
-    local function acquire(c,request)
+    local function acquire(c,request,s)
         local f=fields(request)
         local ticket,class,variant,home=f[1],f[2],f[3],getPose(f,4)
-        if ticket~=acquireAck+1 then return end
-        acquireAck=ticket
+        if ticket~=s.acquireAck+1 then return end
+        s.acquireAck=ticket
         if not c["IsCreativeMode?"] or not home or type(variant)~="number" or variant%1~=0
             or variant< -1 or variant>255 then return end
         if class=="BP_BuildFunctionless_C" and (variant<0 or variant>=104) then return end
@@ -333,30 +365,33 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         if not rec then return end
         structures.applyVariant(rec,variant)
         rec.actor:PaidForItem()
-        rec.ticket,rec.owner,rec.lastGuestTick=ticket,"B",tick
-        assign(rec)
+        rec.ticket,rec.owner,rec.lastGuestTick,rec.lastGuestOwner=party and 0 or ticket,s.owner,tick,s.owner
+        s.acquiredId=assign(rec)
+        s.acquiredTicket=ticket
     end
     local hostSample,nextSample,lastHostHeld=0,0,nil
-    local function host(c,pawn,heldId,inbox,peer,cleared)
-        local previousAck=actions.ack
+    local function handle(c,heldId,inbox,peer,s)
+        local previousAck=s.actions.ack
         if inbox then
             local command,request=inbox:match("^([^;]+);(.+)$")
-            if request then acquire(c,request) end
+            if request then acquire(c,request,s) end
             local f=fields(command or inbox)
             local rec=tracked[f[2]]
             local p=getPose(f,4)
-            if rec and valid(rec.actor) and p and type(f[1])=="number" and f[1]>rec.ack then
-                rec.ack=f[1]
+            if rec and valid(rec.actor) and p and type(f[1])=="number" and f[1]>(party and s.intentAck or rec.ack) then
+                s.intentAck=f[1]
+                if not party then rec.ack=f[1] end
                 rec.forceSample=true
                 rec.staticPose,rec.restingPose=nil,nil
-                local available=heldId~=f[2] and not (structures.isPlaced(rec) and rec.actor["Locked?"])
+                local available=heldId~=f[2] and (rec.owner=="-" or rec.owner==s.owner)
+                    and not (structures.isPlaced(rec) and rec.actor["Locked?"])
                 local origin,slot,target,destination
                 if f[3]=="drop" then origin,slot,target,destination=holders.parseRelease(f) end
                 if available and f[3]=="hold" and (not holders.isShelf(rec.actor.BeingStoredBy) or holders.take(rec.actor,peer)) then
                     structures.apply(c,rec,false,p)
                     contents.applyCarry(rec.actor,rec.class,f[#f])
-                    rec.owner="B"
-                    rec.lastGuestTick=tick
+                    rec.owner=s.owner
+                    rec.lastGuestTick,rec.lastGuestOwner=tick,s.owner
                     physics(rec,false)
                     rec.actor:SetActorEnableCollision(false)
                     place(rec,p)
@@ -366,7 +401,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                         structures.apply(c,rec,true,p,tracked[parent])
                         rec.owner="-"
                     end
-                elseif available and origin and f[3]=="drop" and (rec.owner=="B" or
+                elseif available and origin and f[3]=="drop" and (rec.owner==s.owner or
                     (rec.owner=="-" and tracked[origin] and holders.claimDrop(rec.actor,peer,tracked[origin].actor,slot,p))) then
                     contents.applyCarry(rec.actor,rec.class,f[#f])
                     rec.owner="-"
@@ -397,8 +432,9 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                 end
             end
         end
-        actions.host(heldId,tick,function(verb,id,toolId)
-            local status,product=craft.perform(verb,id,toolId,c,peer,heldId,tick)
+        s.actions.host(heldId,tick,function(verb,id,toolId)
+            if verb=="catch_fish" then return fishing.perform(id,toolId,peer,heldId,tick,s.owner) end
+            local status,product=craft.perform(verb,id,toolId,c,peer,heldId,tick,s.owner)
             if status=="applied" and valid(product) then
                 -- DestroyActor can leave a readable UObject until GC. Commit
                 -- the consumed gem's removal in the very same snapshot as its replacement.
@@ -413,15 +449,40 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                 tracked[outputId].replacesHeld=toolId
             end
             return status
-        end)
+        end,s.owner)
+        return inbox~=nil or previousAck~=s.actions.ack
+    end
+    local function host(c,pawn,heldId,inbox,peer,cleared,ids)
+        local needsReply=false
+        if party then
+            for _,id in ipairs(ids) do
+                local s=sessions[id]
+                local dirty=handle(c,heldId,party.take(id,"items.in"),party.pose(id),s)
+                needsReply=needsReply or dirty or s.new
+            end
+        else needsReply=handle(c,heldId,inbox,peer,legacy) end
         local sampleTime=clock:GetRealTimeSeconds(c)
-        local mandatory=cleared or inbox or heldId or lastHostHeld or actions.ack~=previousAck
+        local mandatory=cleared or needsReply or heldId or lastHostHeld
         lastHostHeld=heldId
         if resourceCount>450 and not mandatory and sampleTime<nextSample and nextSample-sampleTime<0.12 then return end
         nextSample=sampleTime+0.105
         hostSample=hostSample+1
         local location=position(pawn)
         local peerLocation=valid(peer) and position(peer)
+        local otherLocations={}
+        if party then
+            for _,id in ipairs(ids) do
+                if id~="2" then
+                    local p=party.location(id)
+                    if p then otherLocations[#otherLocations+1]={p.X,p.Y,p.Z} end
+                end
+            end
+        end
+        local function nearbyPlayer(p)
+            if near(p,location) or near(p,peerLocation) then return true end
+            for _,v in ipairs(otherLocations) do if near(p,v) then return true end end
+            return false
+        end
         local hasCargo,changed=false,cleared or false
         local resourcePhases=math.max(1,math.ceil(resourceCount/96))
         local auditPhase,staticPhase=hostSample%auditTicks,hostSample%staticAuditTicks
@@ -436,7 +497,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
             rec.forceSample=nil
             local cached=quiet and heldId~=id and rec.owner=="-" and
                 ((rec.staticPose and not contents.hostOnly(rec.class)) or
-                 (not near(quiet,location) and not near(quiet,peerLocation)))
+                 not nearbyPlayer(quiet))
             if cached and rec.staticPose then
                 local parent=rec.hookParent~=0 and tracked[rec.hookParent]
                 cached=staticPhase~=id%staticAuditTicks and (not parent or
@@ -463,6 +524,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                 if rec.lastBeltPose then hasCargo=true end
                 if rec.beltPrefix and rec.samplePose then
                     local d=math.min(distance(rec.samplePose,location),peerLocation and distance(rec.samplePose,peerLocation) or math.huge)
+                    for _,v in ipairs(otherLocations) do d=math.min(d,distance(rec.samplePose,v)) end
                     local period=d<500^2 and 1 or (d<1000^2 and 2 or 5)
                     if id%period==hostSample%period then
                         local a=rec.actor
@@ -480,7 +542,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                 end
             elseif not cached and not shelfCached then
                 if valid(rec.actor) and not rec.actor:IsActorBeingDestroyed() and valid(rec.actor.RootComponent) then
-                    if rec.owner=="B" and tick-(rec.lastGuestTick or tick)>40 then
+                    if rec.owner~="-" and rec.owner~="A" and tick-(rec.lastGuestTick or tick)>40 then
                         rec.owner="-"
                         rec.actor:SetActorEnableCollision(true)
                         rec.actor:TriggerPhysics(1.0)
@@ -536,8 +598,8 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                 end
             end
         end
-        local header=actions.ack..";"..acquireAck..";"
-        if changed or header~=previousHeader or hostSample%15==1 then
+        local header=actions.ack..";"..legacy.acquireAck..";"
+        if changed or header~=previousHeader or (party and needsReply) or hostSample%15==1 then
             if changed or not previousBody then
                 local rows={}
                 for _,rec in pairs(tracked) do rows[#rows+1]=rec.wireRow end
@@ -546,6 +608,15 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
             version=version+1
             local stamp=hasCargo and string.format("@%.4f;",clock:GetRealTimeSeconds(c)) or ""
             publish("items.out",tostring(version)..";"..header..stamp..previousBody)
+            if party then
+                for _,id in ipairs(ids) do
+                    local s=sessions[id]
+                    local prefix=string.format("%d;%d;%d;!%s,%d,%d,%d;",version,s.actions.ack,s.acquireAck,id,
+                        s.intentAck,s.acquiredId or 0,s.acquiredTicket or 0)
+                    party.publish(id,"items.out",prefix..stamp..previousBody)
+                    s.new=false
+                end
+            end
             previousHeader=header
         end
     end
@@ -566,6 +637,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         r.releaseSeq=seq
     end
     local lastQuietRows,lastActionAck,lastAccepted
+    local localOwner,localIntentAck,acquiredId,acquiredTicket
     local guestSample=0
     local function guest(c,pawn,heldId,inbox,h,skipSnapshot)
         if heldId and lastHeld~=heldId then
@@ -606,6 +678,13 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         local full=serial and serial>lastIncoming
         if full then
             lastIncoming=serial
+            if inbox:byte(bodyStart)==33 then
+                local id,intent,item,ticket,after=inbox:match("^!(%d+),(%d+),(%d+),(%d+);()",bodyStart)
+                if not after then return end
+                localOwner,localIntentAck="P"..id,tonumber(intent)
+                acquiredId,acquiredTicket=tonumber(item),tonumber(ticket)
+                bodyStart=after
+            end
             actions.accept(tonumber(actionAck))
             if lastQuietRows and not heldId and not waiting and not releases[1]
                 and actionAck==lastActionAck and accepted==lastAccepted
@@ -660,6 +739,8 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                 local cached=existing and existing.decodedRow==row
                 local f=cached and existing.decodedFields or fields(row)
                 local class,owner,ack=f[2],f[6],f[7]
+                if owner==localOwner then owner="B" end
+                ack=localIntentAck or ack
                 local p=cached and existing.decodedPose or getPose(f,8)
                 if id and p and type(class)=="string" and class:match("^BP_[%w_]+_C$") then
                     present[id]=true
@@ -684,7 +765,8 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                             tracked[id],rec=nil,nil
                             diagnosticsDirty=true
                         end
-                        if not rec and waiting and waiting.ticket==f[20] and valid(waiting.actor) and waiting.class==class then
+                        local ticket=localOwner and ((acquiredId==id and acquiredTicket) or 0) or f[20]
+                        if not rec and waiting and waiting.ticket==ticket and valid(waiting.actor) and waiting.class==class then
                             rec=register(id,waiting)
                             if valid(h) and h:GetAddress()==rec.address then
                                 heldId,lastHeld=id,id
@@ -705,7 +787,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                             if rec.releaseSeq and ack>=rec.releaseSeq then rec.releaseSeq=nil end
                             local first=releases[1]
                             if first and first.id==id and ack>=first.seq then table.remove(releases,1) end
-                            if heldId==id and owner=="A" then c:DropItem({}) end
+                            if heldId==id and owner~="-" and owner~="B" then c:DropItem({}) end
                             local authoritative=contents.hostOnly(class)
                             if authoritative and rec.recipe~=f[14] then
                                 local applied=contents.apply(rec.actor,class,f[14])
@@ -836,8 +918,15 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
     return function(c,pawn,peer)
         tick=tick+1
         if not cleanup then cleanup=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/Cleanup.lua")(seat,take,publish,playing) end
-        local cleared=cleanup.tick(c,version)
+        local ids=party and syncSessions()
+        local cleared=false
+        if party then
+            for _,id in ipairs(ids) do
+                if sessions[id].cleanup.tick(c,version) then cleared=true end
+            end
+        else cleared=cleanup.tick(c,version) end
         perf.calls=tick
+        fishing.tick()
         if seat=="B" then craft.tick(c) end
         local h=c.CarryingItem
         if not valid(h) then h=c.PlacingItem end
@@ -909,9 +998,9 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
             if not skipSnapshot then lastSnapshotTime=now end
         end
         local inbox
-        if not skipSnapshot then inbox=take("items.in") end
+        if not skipSnapshot and not party then inbox=take("items.in") end
         local started=os.clock()
-        if seat=="A" then host(c,pawn,held,inbox,peer,cleared) else guest(c,pawn,held,inbox,h,skipSnapshot) end
+        if seat=="A" then host(c,pawn,held,inbox,peer,cleared,ids) else guest(c,pawn,held,inbox,h,skipSnapshot) end
         perf.snapshot=perf.snapshot+os.clock()-started
         if cargo and take("cargo-motion.request") then publish("cargo-motion.txt",cargo.stats()) end
         if tick%(resourceCount>300 and 32 or 8)==0 then
@@ -928,7 +1017,9 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                     local quiet=built or r.restingPose or (r.mirrorRow and r.quietPose) or r.samplePose or r.decodedPose
                     local line,entity
                     if (quiet and not r.resource) or valid(r.actor) then
-                        entity=id.." "..r.name.." "..(held==id and seat or r.owner)
+                        local label=held==id and seat or r.owner
+                        if label=="P2" and party then label="B" end
+                        entity=id.." "..r.name.." "..label
                         local state=built and "-" or contents.read(r.actor,r.class)
                         if r.resource then
                             local storage=r.actor.BeingStoredBy
@@ -961,13 +1052,17 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                 publish("shovel-info.txt",table.concat(info,"\n"))
             end
         end
+        local current={}
         for id,r in pairs(tracked) do
-            if r.owner~="-" and r.owner~=seat and held~=id and valid(r.actor) then return r end
+            if r.owner~="-" and r.owner~=seat and held~=id and valid(r.actor) then current[r.owner]=r end
         end
+        heldByOwner=current
+        return current[seat=="B" and "A" or party and "P2" or "B"]
     end,function(c)
         logic.release()
         presentation.release()
         craft.release()
+        fishing.release()
         if cargo then cargo.clear() end
         census,candidates,candidateByAddress,priorRaw,proxyOwners=nil,{},{},{},{}
         guestBuckets={}
@@ -980,7 +1075,9 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                 if r.originalPhysics or r.owner~="-" then r.actor:TriggerPhysics(1.0) end
             end
         end
-    end,cargo and cargo.render
+    end,cargo and cargo.render,function(id)
+        return heldByOwner[tostring(id)=="1" and "A" or "P"..id]
+    end
 end
 
 

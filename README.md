@@ -1,20 +1,22 @@
 # Hydroneer Online Multiplayer
 
-A two-player mod for Hydroneer on Windows. One player hosts a save and the other joins over Radmin VPN or a local network.
+A multiplayer mod for Hydroneer on Windows. One player hosts a save and friends join over Radmin VPN or a local network.
 
 ## Setup
 
-1. Install the same Steam version of Hydroneer on both PCs and close the game.
-2. On both PCs, run the [v0.1.0 Windows installer](https://github.com/Butterisgood/Hydroneer-online-multiplayer-per-to-per-via-Radmin-/releases/download/v0.1.0/Hydroneer-Multiplayer-Setup.exe). If setup can't find Hydroneer, select its folder using **Steam → Hydroneer → Manage → Browse local files**. Python is included.
+1. Install the same Steam version of Hydroneer on each PC and close the game.
+2. On each PC, run the [v0.2.0 multiplayer installer](https://github.com/Butterisgood/Hydroneer-online-multiplayer-per-to-per-via-Radmin-/releases/download/v0.2.0/Hydroneer-Multiplayer-Setup.exe). If setup can't find Hydroneer, select its folder using **Steam → Hydroneer → Manage → Browse local files**. Python is included.
 3. For online play, join the same private Radmin VPN network. On the same LAN, skip this step.
 
 ## Play
 
-**Host.** Open Hydroneer from Steam. Choose **Multiplayer → Host Game**, select a save, and press **Play**. Choose the Radmin adapter if prompted. Click **Copy invite** and send the code privately to your friend.
+**Host.** Open Hydroneer from Steam. Choose **Multiplayer → Host Game**, select a save, and press **Play**. Choose the Radmin adapter if prompted. Click **Copy invite** and send the same code privately to each guest.
 
 **Guest.** Choose **Multiplayer → Join Game**, paste the code, and click **Join game**. The mod downloads the world from the host and reuses matching files on later visits.
 
-The host keeps the shared save. To play again, restart the game on both PCs and use a fresh invite.
+The host keeps the shared save. To play again, restart the game on each PC and use a fresh invite.
+
+The video uses the [v0.1.0 two-player release](https://github.com/Butterisgood/Hydroneer-online-multiplayer-per-to-per-via-Radmin-/releases/tag/v0.1.0).
 
 ## Build from source
 

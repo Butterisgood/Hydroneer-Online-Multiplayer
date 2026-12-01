@@ -65,7 +65,8 @@ return function(seat,take,publish,contents,tracked)
         return false
     end
     local waiting,waitStart
-    function api.host(held,tick,perform)
+    function api.host(held,tick,perform,owner)
+        owner=owner or "B"
         local incoming=take("action.in")
         local line=waiting or incoming
         if not line then return end
@@ -99,7 +100,7 @@ return function(seat,take,publish,contents,tracked)
         api.ack=seq
         local before,after=values(old),values(new)
         if not target or not tool or held==id or held==toolId or target.owner~="-" or not valid(target.actor) or not valid(tool.actor)
-            or (tool.owner~="B" and (not tool.lastGuestTick or tick-tool.lastGuestTick>20))
+            or (tool.owner~=owner and (tool.owner~="-" or (tool.lastGuestOwner or "B")~=owner or not tool.lastGuestTick or tick-tool.lastGuestTick>20))
             or (target.class~="BP_Pan_C" and target.class~="BP_Bucket_C")
             or classify(tool.class,target.class,before,after)~=kind then return end
         local a,b=target.actor:K2_GetActorLocation(),tool.actor:K2_GetActorLocation()
