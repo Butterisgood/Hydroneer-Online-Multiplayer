@@ -109,13 +109,41 @@ return function(onAction)
         local foreground = input.WidgetStyle.ColorAndOpacity
         foreground.SpecifiedColor = {R=color.R, G=color.G, B=color.B, A=color.A}
         foreground.ColorUseRule = 0
-        input.HintText = FText("Paste invite code")
+
+        -- Slate dims its built-in hint. Draw the hint separately so the
+        -- invite itself keeps the title buttons' text color.
+        local hint = StaticConstructObject(original:GetClass(), tree)
+        assert(valid(hint), "Could not create the invite hint")
+        hint:SetText(FText("Paste invite code"))
+        hint:SetJustification(0)
+        local hintFont = hint.Font
+        hintFont.FontObject = font.FontObject
+        hintFont.TypefaceFontName = font.TypefaceFontName
+        hintFont.Size = font.Size
+        local hintColor = hint.ColorAndOpacity
+        hintColor.SpecifiedColor = {R=0.94, G=0.66, B=0.28, A=1}
+        hintColor.ColorUseRule = 0
+        hint:SetVisibility(passThrough)
+        local hintSlot = overlay:AddChildToOverlay(hint)
+        hintSlot:SetHorizontalAlignment(0)
+        hintSlot:SetVerticalAlignment(2)
+        local padding = {Left=14, Top=0, Right=14, Bottom=0}
+        hintSlot:SetPadding(padding)
         local field = overlay:AddChildToOverlay(input)
         field:SetHorizontalAlignment(0)
         field:SetVerticalAlignment(2)
-        field:SetPadding({Left=14, Top=0, Right=14, Bottom=0})
+        field:SetPadding(padding)
         place(s, overlay, 70, -128, 410, 56)
-        s.invite, s.inviteRow = input, overlay
+        s.invite, s.inviteRow, s.inviteHint = input, overlay, hint
+        s.inviteWasEmpty = true
+    end
+
+    local function updateInviteHint(s)
+        local empty = stringValue(s.invite:GetText()) == ""
+        if empty ~= s.inviteWasEmpty then
+            s.inviteHint:SetVisibility(empty and passThrough or collapsed)
+            s.inviteWasEmpty = empty
+        end
     end
 
     local function show(s, submenu, focus)
@@ -140,8 +168,9 @@ return function(onAction)
         end
         s.inviteRow:SetVisibility(submenu and s.joining and visible or collapsed)
         s.invite:SetIsEnabled(not busy)
+        if s.joining then updateInviteHint(s) end
         s.heading:SetVisibility(submenu and passThrough or collapsed)
-        s.heading:SetText(FText(s.networkPicker and "Host Connection" or s.joining and "Join Game" or "Multiplayer"))
+        s.heading:SetText(FText(s.networkPicker and "Host" or s.joining and "Join Game" or "Multiplayer"))
         s.status:SetVisibility(submenu and passThrough or collapsed)
         s.status:SetText(FText(message))
         s.progress:SetVisibility(submenu and progress ~= nil and passThrough or collapsed)
@@ -261,7 +290,7 @@ return function(onAction)
         button(s, class, "multiplayer", "Multiplayer", -83)
         button(s, class, "host", "Host Game", -120)
         button(s, class, "join", "Join Game", -50)
-        button(s, class, "steam", "Steam / Spacewar", -120)
+        button(s, class, "steam", "Steam", -120)
         button(s, class, "radmin", "Radmin VPN", -56)
         button(s, class, "lan", "LAN", 8)
         button(s, class, "submit", "Connect", -56)
@@ -285,6 +314,7 @@ return function(onAction)
     local function tick(controller)
         if state then
             if state.dirty then show(state, state.submenu, false); state.dirty = false end
+            if state.joining then updateInviteHint(state) end
             if hostPicker then
                 local picker = state.menu.OpenWidget
                 if not valid(picker) or picker:GetAddress() ~= hostPicker or not picker:IsInViewport() then
