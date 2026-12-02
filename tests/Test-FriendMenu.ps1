@@ -8,6 +8,7 @@ param(
     [switch]$CheckWorldStations,
     [switch]$CheckParty,
     [switch]$CheckCartCargo,
+    [switch]$CheckVehicleTerrain,
     [switch]$SteamLoopback,
     [ValidateSet('lan','radmin')][string]$DirectTransport,
     [ValidateRange(0,2)][int]$ExtraSteamGuests
@@ -142,6 +143,10 @@ try {
         & python -B (Join-Path $PSScriptRoot 'Test-Fishing.py') $hostGame.Process.Id $guest.Process.Id
         $fishingFailed=$LASTEXITCODE -ne 0
         if ($fishingFailed -and !$CheckParty) {throw 'Fishing check failed.'}
+    }
+    if ($CheckVehicleTerrain) {
+        & python -B (Join-Path $PSScriptRoot 'Test-VehicleTerrain.py') $hostGame.Dir $guest.Dir
+        if ($LASTEXITCODE) {throw 'Vehicle terrain checks failed.'}
     }
     if ($CheckWorldStations) {
         & python -B (Join-Path $PSScriptRoot 'Test-WorldStations.py') $hostGame.Process.Id $guest.Process.Id

@@ -31,6 +31,14 @@ return function(check,c,pawn,publish)
             sys:K2_GetTimerRemainingTime(c,"Autosave")))
         return
     end
+    local terrainTicket,terrainOp=check:match("^vehicleterrain (%x+) (%a+)$")
+    if terrainTicket and #terrainTicket==32 and
+        (os.getenv("HYDRONEER_PLAY_SEAT") or os.getenv("HYDRONEER_MENU_TEST")=="1") then
+        local ok,result=xpcall(dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/VehicleTerrainChecks.lua"),
+            function(err) return debug.traceback(tostring(err),2) end,terrainOp,c,pawn,terrainTicket)
+        publish("vehicleterrain-"..terrainTicket..".txt",(ok and "" or "error ")..tostring(result))
+        return
+    end
     local itemTicket,itemOp=check:match("^item (%x+) ([%a]+)$")
     if itemTicket and #itemTicket==32 then
         local ok,value=xpcall(dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/ItemInteractionChecks.lua"),
