@@ -1,9 +1,11 @@
 -- Hydroneer opens Escape through BP_GameController.PostOpenUI. The widget
 -- pauses in Construct; the controller finishes by selecting GameAndUI.
-return function(playing,take,publish)
+return function(playing,take,publish,mailbox,host)
     local game=StaticFindObject("/Script/Engine.Default__GameplayStatics")
     local widgets=StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
     local owner,widgetAddress
+    local panel,offered,inviteCode,nextInvitePoll
+    nextInvitePoll=0
     local hooked,locked,awaitAir=false,false,false
     local opens,fastOpens,airHeight=0,0,0
 
@@ -48,6 +50,74 @@ return function(playing,take,publish)
     local function toggle(c)
         c:InpActEvt_EscMenu_K2Node_InputActionEvent_4({KeyName=FName("Escape")})
     end
+    local function invitation(c)
+        if not host or (os.getenv("HYDRONEER_MENU_TEST")=="1" and os.getenv("HYDRONEER_SHARE_UI_TEST")~="1") then return end
+        local now=os.clock()
+        if now>=nextInvitePoll then
+            nextInvitePoll=now+0.5
+            local file=io.open(mailbox.."/friend-share.txt","r")
+            inviteCode=file and file:read("*l")
+            if file then file:close() end
+        end
+        local code=inviteCode
+        if not code or not code:match("^[%w%-_]+$") then return end
+        local direct = code:sub(1,7)=="HYDRO1-"
+        local shareText = direct and "Direct invite hidden. Use Copy Invite." or code
+        if offered~=code then
+            offered=code
+            if not menu(c) then toggle(c) end
+        end
+        local ui,kind=menu(c)
+        if kind~="UI_EscMenu_C" then panel=nil; return end
+        local address=ui:GetAddress()
+        if not panel or panel.address~=address then
+            local camera=ui.ScreenshotCameraButton.Slot
+            local cameraPosition,cameraSize=camera:GetPosition(),camera:GetSize()
+            local belowCamera=cameraPosition.Y+cameraSize.Y+8
+            local function place(widget,y,height)
+                local slot=ui.MainCanvas:AddChildToCanvas(widget)
+                slot:SetMinimum({X=0,Y=0})
+                slot:SetMaximum({X=1,Y=0})
+                slot:SetPosition({X=cameraPosition.X,Y=y})
+                slot:SetSize({X=cameraSize.X,Y=height})
+                slot:SetZOrder(8)
+            end
+            local input=StaticConstructObject(StaticFindObject("/Script/UMG.EditableTextBox"),ui.WidgetTree)
+            input:SetText(FText(shareText))
+            input:SetIsReadOnly(true)
+            local button=StaticConstructObject(ui.ClearRawResources:GetClass(),ui.WidgetTree)
+            local label=StaticConstructObject(ui.ClearRawResources:GetChildAt(0):GetClass(),ui.WidgetTree)
+            label:SetText(FText("Copy Invite"))
+            label:SetVisibility(3)
+            local labelSlot=button:AddChild(label)
+            labelSlot:SetHorizontalAlignment(2)
+            labelSlot:SetVerticalAlignment(2)
+            place(button,belowCamera,54)
+            place(input,belowCamera+62,38)
+            panel={address=address,input=input,button=button,label=label,code=code}
+            if os.getenv("HYDRONEER_SHARE_UI_TEST")=="1" then
+                local concealed = input:GetText():ToString() ~= code
+                publish("invite-panel-test.txt", concealed and "private" or "ready")
+            end
+        elseif panel.code~=code then
+            panel.input:SetText(FText(shareText))
+            panel.code=code
+            panel.label:SetText(FText("Copy Invite"))
+        end
+        if panel.button:IsPressed() then
+            panel.pressed=true
+        elseif panel.pressed then
+            panel.pressed=false
+            if panel.button:IsHovered() or panel.button:HasKeyboardFocus() then
+                local dll=os.getenv("HYDRONEER_MOD_SCRIPTS").."/MenuSession.dll"
+                local copy=package.loadlib(dll,"copy_invite")
+                if copy then copy() end
+                panel.label:SetText(FText(copy and os.getenv("HYDRONEER_INVITE_COPIED")=="1"
+                    and "Copied" or (direct and "Copy Failed. Try Again." or "Select code and press Ctrl+C")))
+            end
+        end
+    end
+
     local function tick(c)
         if not playing() then return end
         owner=c:GetAddress()
@@ -60,6 +130,7 @@ return function(playing,take,publish)
             hooked=true
         end
         sync(c,false)
+        invitation(c)
         -- UIOnly routes Escape away from the controller. The relay sends the
         -- open widget's generation; only this game-thread tick closes it.
         if locked and take("menu-close.request")==tostring(opens) then
@@ -76,7 +147,10 @@ return function(playing,take,publish)
         end
     end
     local function release(c,stay)
-        owner,awaitAir=nil,false
+        if panel and panel.input:IsValid() then panel.input:RemoveFromParent() end
+        if panel and panel.button:IsValid() then panel.button:RemoveFromParent() end
+        owner,awaitAir,panel,offered,inviteCode=nil,false,nil,nil,nil
+        nextInvitePoll=0
         local ui,kind=menu(c)
         unlock(c)
         if stay and ui then
@@ -93,6 +167,7 @@ return function(playing,take,publish)
         elseif op=="close" and menu(c) then
             toggle(c)
             sync(c,false)
+        invitation(c)
         end
         local ui,kind=menu(c)
         local status=string.format('{"open":%s,"widget":"%s","paused":%s,"inputBlocked":%s,"moveIgnored":%s,"lookIgnored":%s,"worldTime":%.4f,"height":%.2f,"vz":%.2f,"falling":%s,"openHeight":%.2f,"opens":%d,"fastOpens":%d}',

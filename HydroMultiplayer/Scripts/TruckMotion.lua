@@ -2,13 +2,22 @@
 -- samples Hermite interpolation uses the chassis velocities at both ends.
 return function()
     local rows,offset={},nil
-    local function reset() rows,offset={},nil end
+    local previousArrival,jitter,playbackTime=nil,0,nil
+    local function reset()
+        rows,offset={},nil
+        previousArrival,jitter,playbackTime=nil,0,nil
+    end
     local function push(b,arrival)
         local stamp=b[17] or arrival
         local prev=rows[#rows]
         if prev and stamp==prev.time then return end
         if prev and (stamp<prev.time or stamp-prev.time>0.5 or
             (prev.body[1]-b[1])^2+(prev.body[2]-b[2])^2+(prev.body[3]-b[3])^2>700^2) then reset() end
+        if prev and previousArrival then
+            local variation=math.abs((arrival-previousArrival)-(stamp-prev.time))
+            jitter=jitter*0.85+math.min(variation,0.1)*0.15
+        end
+        previousArrival=arrival
         local delay=arrival-stamp
         offset=offset and math.min(delay,offset+0.00015) or delay
         rows[#rows+1]={time=stamp,body=b}
@@ -16,7 +25,8 @@ return function()
     end
     local function sample(now)
         if #rows==0 then return end
-        local time=now-offset-0.105
+        local time=math.max(playbackTime or -math.huge,now-offset-0.105-math.min(jitter*2,0.065))
+        playbackTime=time
         while #rows>2 and time>=rows[2].time do table.remove(rows,1) end
         local left,right=rows[1],rows[2]
         local a=left.body

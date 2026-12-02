@@ -20,13 +20,17 @@ return function(seat,take,publish,contents,tracked)
             if tool=="BP_Bucket_C" and a.liquid==0 and b.liquid>0 then return "pour" end
         end
     end
-    function api.craft(id,toolId,kind)
-        -- Both kinds of interaction share the same ordered, acknowledged channel.
-        -- A retry therefore cannot cast or split the same material twice.
+    local function enqueue(id,body)
         if #queue>=64 then return end
         serial=serial+1
-        queue[#queue+1]={seq=serial,id=id,line=table.concat({serial,id,toolId,"craft",kind}," ")}
+        queue[#queue+1]={seq=serial,id=id,line=serial.." "..body}
         publish("action.out",queue[1].line)
+    end
+    function api.craft(id,toolId,kind)
+        enqueue(id,table.concat({id,toolId,"craft",kind}," "))
+    end
+    function api.station(verb,key)
+        enqueue(0,"station "..verb.." "..key)
     end
     function api.observe(held,tick)
         local tool=tracked[held]
@@ -71,12 +75,14 @@ return function(seat,take,publish,contents,tracked)
         local line=waiting or incoming
         if not line then return end
         local seq,id,toolId,verb=line:match("^(%d+) (%d+) (%d+) craft ([a-z_]+)$")
+        local station
+        if not verb then seq,verb,station=line:match("^(%d+) station ([a-z_]+) ([%w_]+)$") end
         if verb then
-            seq,id,toolId=tonumber(seq),tonumber(id),tonumber(toolId)
+            seq,id,toolId=tonumber(seq),tonumber(id) or 0,tonumber(toolId) or 0
             if seq~=api.ack+1 then return end
             -- A Blueprint may already have consumed its input when it raises
             -- an error. Settle that request once even in that case.
-            local ok,status=xpcall(perform,function(err) return debug.traceback(tostring(err),2) end,verb,id,toolId)
+            local ok,status=xpcall(perform,function(err) return debug.traceback(tostring(err),2) end,verb,id,toolId,station)
             if not ok then
                 publish("craft-error.txt",verb.." "..tostring(status))
                 status="error"

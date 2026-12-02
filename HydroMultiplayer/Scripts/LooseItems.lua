@@ -1,8 +1,9 @@
 -- Session-local IDs cover loose, runtime-spawned items with a native physics mesh.
 -- Host physics decides the resting pose. A guest can carry an item locally and
 -- hands its release transform back to the host for the drop simulation.
-return function(seat, mailbox, take, publish, contents, playing, gameEvents)
+return function(seat, mailbox, take, publish, contents, playing, gameEvents, truck)
     local tracked, byAddress, candidates = {}, {}, {}
+    local anchors=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/ItemAnchors.lua")(seat,tracked,truck)
     local nextId, tick, version, lastIncoming = 0, 0, 0, -1
     local previousHeader,previousBody
     local diagnosticsDirty=false
@@ -50,6 +51,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         return ids
     end
     local fishing=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/FishingCatch.lua")(seat,actions,tracked,byAddress,publish,playing)
+    local stations=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/WorldStations.lua")(seat,actions,publish,playing)
     local craft=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/CraftActions.lua")(seat,actions,tracked,byAddress,publish,playing)
     local resourceBase,rawBase
     local priorRaw={}
@@ -63,6 +65,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
     -- Spread checks of committed buildings across updates. Held items, cargo,
     -- and builds within reach of either player still update every network tick.
     local auditTicks=18
+    local distantAuditTicks=auditTicks*3
     local staticAuditTicks=90
     local guestBuckets={}
     if seat=="B" then
@@ -131,9 +134,13 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         local asset=cls:GetFullName():match(" (/Game/[^ ]+)$") or "-"
         local resource=valid(resourceBase) and a:IsA(resourceBase)
         local resourcePath="/Game/WorldObj/Items/Resources/"..class:sub(1,-3).."."..class
+        local hostContents=contents.hostOnly(class)
+        local changingContents=hostContents or class=="BP_Lantern_C" or class=="BP_Bucket_C"
+            or class=="BP_Pan_C" or class:find("Shovel",1,true)~=nil
         return setmetatable({reference=_G.HydroActorReference(a),name=a:GetFName():ToString(),class=class,asset=asset,
             home=at(a),owner="-",ack=0,
-            resource=resource,wireAsset=resource and asset==resourcePath and "R" or asset},recordFields)
+            resource=resource,isCart=anchors.isCart(class),hostContents=hostContents,changingContents=changingContents,
+            wireAsset=resource and asset==resourcePath and "R" or asset},recordFields)
     end
     local function updateProxy(rec)
         local proxy=rec.actor.ProxyItem
@@ -146,6 +153,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
     end
     local function register(id,r)
         r.address=r.actor:GetAddress()
+        r.detachCargo=function() anchors.detachChildren(id) end
         tracked[id],byAddress[r.address]=r,id
         if r.resource then resourceCount=resourceCount+1 end
         craft.guard(r)
@@ -174,6 +182,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         local rec=(id and tracked[id]) or candidateByAddress[addr] or pendingActors[addr]
         if not rec then return end
         if cargo then cargo.remove(rec) end
+        anchors.forget(rec)
         craft.forget(addr)
         if rec.proxyAddress then proxyOwners[rec.proxyAddress]=nil end
         proxyOwners[addr],candidateByAddress[addr],byAddress[addr]=nil,nil,nil
@@ -205,7 +214,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                 local resource=valid(resourceBase) and a:IsA(resourceBase)
                 local stored=a.BeingStoredBy
                 local parent=valid(stored) and stored:GetClass():GetFName():ToString()
-                local inside=resource and (parent=="BP_Pan_C" or parent=="BP_Bucket_C")
+                local inside=parent and anchors.supports(parent)
                 local raw=seat=="B" and valid(rawBase) and a:IsA(rawBase)
                 local actorName=raw and a:GetFName():ToString()
                 if raw then
@@ -288,10 +297,10 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         end
     end
     local spawnTemplates={}
-    local function spawn(c,class,home,parentClass,mirror,asset,pose)
+    local function spawn(c,class,home,parentClass,mirror,asset,pose,templateActor)
         if type(class)~="string" or #class>120 or not class:match("^BP_[%w_]+_C$") then return end
         local template=spawnTemplates[class]
-        local source=template and template.parent==parentClass and template.ref.actor
+        local source=templateActor or (template and template.parent==parentClass and template.ref.actor)
         local cls=valid(source) and source:GetClass() or nil
         if asset=="R" and parentClass=="BP_ParentItem_C" then
             asset="/Game/WorldObj/Items/Resources/"..class:sub(1,-3).."."..class
@@ -351,30 +360,91 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         local a=structures.parent(rec)
         return valid(a) and byAddress[a:GetAddress()] or 0
     end
-    -- The store creates a separate actor in the shopper's hand. In creative
-    -- worlds the host can authorize that copy without a currency transaction.
-    local function acquire(c,request,s)
+    -- A shop selection makes a separate unpaid actor. Creative build copies
+    -- use the same acquisition queue, with no currency transaction.
+    local function acquire(c,request,s,peer)
         local f=fields(request)
         local ticket,class,variant,home=f[1],f[2],f[3],getPose(f,4)
         if ticket~=s.acquireAck+1 then return end
+        if not home or type(class)~="string" or not class:match("^BP_[%w_]+_C$") or type(variant)~="number" or variant%1~=0
+            or variant< -1 or variant>255 then s.acquireAck=ticket; return end
+        if class=="BP_BuildFunctionless_C" and (variant<0 or variant>=104) then s.acquireAck=ticket; return end
+        local shop=f[11]=="shop"
+        local stock
+        if shop then
+            -- Shop shelves contain display actors. Match the request to real stock
+            -- in the host world and take its price and currency from that actor.
+            if not valid(peer) or distance(position(peer),home)>600^2 then
+                if tick>=s.shopRetryAt then s.acquireAck=ticket end
+                return
+            end
+            local best=400^2
+            local world=c:GetWorld():GetAddress()
+            for _,a in ipairs(FindAllOf(class) or {}) do
+                if valid(a) and a.SpawnType==1 and a:GetWorld():GetAddress()==world then
+                    local r=record(a)
+                    local dist=distance(r.home,home)
+                    if dist<best and distance(r.home,position(peer))<=600^2 and structures.variant(r)==variant
+                        and (class~="BP_MasterworkDesign_C" or contents.read(a,class)==f[12]) then
+                        best,stock=dist,r
+                    end
+                end
+            end
+            if not stock then s.acquireAck=ticket; return end
+        elseif not c["IsCreativeMode?"] then s.acquireAck=ticket; return end
         s.acquireAck=ticket
-        if not c["IsCreativeMode?"] or not home or type(variant)~="number" or variant%1~=0
-            or variant< -1 or variant>255 then return end
-        if class=="BP_BuildFunctionless_C" and (variant<0 or variant>=104) then return end
-        local rec=spawn(c,class,home,"BP_ParentBuild_C",false,f[10])
+        s.acquireStage="spawn"
+        local rec
+        if shop then
+            -- The validated native stock already supplies the exact class.
+            -- Create the replica above the store's security box. Disabling
+            -- collision inside that box can invoke the native theft handler.
+            local p={home[1],home[2],home[3]+2500,home[4],home[5],home[6]}
+            local ok,created=xpcall(spawn,function(err) return debug.traceback(tostring(err),2) end,
+                c,class,home,"BP_ParentItem_C",false,stock.asset,p,stock.actor)
+            if not ok or not created then
+                publish("shop-error.txt","Could not create "..class.." from the host stock: "..tostring(created))
+                return
+            end
+            rec=created
+        else rec=spawn(c,class,home,"BP_ParentBuild_C",false,f[10]) end
         if not rec then return end
+        s.acquireStage="variant"
         structures.applyVariant(rec,variant)
-        rec.actor:PaidForItem()
+        if shop then
+            local a=rec.actor
+            s.acquireStage="payment"
+            a["PaidFor?"]=false
+            s.acquireStage="price"
+            a.StoreSellPrice=stock.actor.StoreSellPrice
+            s.acquireStage="currency"
+            a.CurrencyType=stock.actor.CurrencyType
+            if class=="BP_MasterworkDesign_C" then contents.apply(a,class,contents.read(stock.actor,class)) end
+            s.acquireStage="save flag"
+            a:ToggleSave(false)
+            rec.shop,rec.shopPending=true,true
+            s.acquireStage="collision"
+            a:SetActorEnableCollision(false)
+            s.acquireStage="physics"
+            if not valid(a) or a:IsActorBeingDestroyed() or not valid(a.RootComponent) then
+                publish("shop-error.txt","Unpaid replica was destroyed during initialization")
+                return
+            end
+            physics(rec,false)
+        else rec.actor:PaidForItem() end
         rec.ticket,rec.owner,rec.lastGuestTick,rec.lastGuestOwner=party and 0 or ticket,s.owner,tick,s.owner
+        s.acquireStage="item registry"
         s.acquiredId=assign(rec)
         s.acquiredTicket=ticket
     end
     local hostSample,nextSample,lastHostHeld=0,0,nil
     local function handle(c,heldId,inbox,peer,s)
-        local previousAck=s.actions.ack
+        local previousAck,previousAcquire=s.actions.ack,s.acquireAck
         if inbox then
             local command,request=inbox:match("^([^;]+);(.+)$")
-            if request then acquire(c,request,s) end
+            if request and s.pendingShop~=request then
+                s.pendingShop,s.shopRetryAt=request,tick+48
+            end
             local f=fields(command or inbox)
             local rec=tracked[f[2]]
             local p=getPose(f,4)
@@ -387,7 +457,18 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                     and not (structures.isPlaced(rec) and rec.actor["Locked?"])
                 local origin,slot,target,destination
                 if f[3]=="drop" then origin,slot,target,destination=holders.parseRelease(f) end
+                local function quickDrop()
+                    local stored=rec.actor.BeingStoredBy
+                    if origin~=0 then
+                        return tracked[origin] and holders.claimDrop(rec.actor,peer,tracked[origin].actor,slot,p)
+                    end
+                    -- A fast pickup/drop may reach the host in one mailbox frame.
+                    -- Claim an unheld loose item only if both poses are in reach.
+                    return valid(peer) and not valid(stored) and not structures.isPlaced(rec)
+                        and distance(position(peer),p)<=600^2 and distance(position(peer),at(rec.actor))<=600^2
+                end
                 if available and f[3]=="hold" and (not holders.isShelf(rec.actor.BeingStoredBy) or holders.take(rec.actor,peer)) then
+                    if valid(rec.actor.BeingStoredBy) then rec.actor:RemoveFromStorage() end
                     structures.apply(c,rec,false,p)
                     contents.applyCarry(rec.actor,rec.class,f[#f])
                     rec.owner=s.owner
@@ -395,23 +476,31 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                     physics(rec,false)
                     rec.actor:SetActorEnableCollision(false)
                     place(rec,p)
-                elseif available and f[3]=="place" and structures.isBuild(rec) then
+                elseif available and f[3]=="place" and structures.isBuild(rec) and not rec.shopPending then
                     local parent=f[10]
                     if parent==0 or (tracked[parent] and valid(tracked[parent].actor) and structures.isPlaced(tracked[parent])) then
                         structures.apply(c,rec,true,p,tracked[parent])
                         rec.owner="-"
                     end
                 elseif available and origin and f[3]=="drop" and (rec.owner==s.owner or
-                    (rec.owner=="-" and tracked[origin] and holders.claimDrop(rec.actor,peer,tracked[origin].actor,slot,p))) then
+                    (rec.owner=="-" and quickDrop())) then
                     contents.applyCarry(rec.actor,rec.class,f[#f])
                     rec.owner="-"
+                    if rec.shopPending then
+                        rec.actor["PaidFor?"]=false
+                        rec.shopPending=nil
+                    end
                     rec.actor.RootComponent:SetMobility(2)
                     -- The held replica has collision disabled. Position it before
                     -- enabling native overlaps: a powered harvester can consume
                     -- this item synchronously inside SetActorEnableCollision.
+                    if rec.isCart then rec.detachCargo() end
                     local shelf=tracked[target]
                     local mounted=shelf and holders.returnToShelf(rec.actor,peer,shelf.actor,destination)
-                    if not mounted then place(rec,p) end
+                    if not mounted then
+                        if valid(rec.actor:GetAttachParentActor()) then rec.actor:K2_DetachFromActor(1,1,1) end
+                        place(rec,p)
+                    end
                     if valid(rec.actor) then rec.actor:SetActorEnableCollision(true) end
                     local function released()
                         local a=rec.actor
@@ -421,6 +510,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                     if released() then physics(rec,true) end
                     if released() then
                         local mesh=rec.actor.RootComponent
+                        mesh:SetEnableGravity(true)
                         local speed=getPose(f,10)
                         if speed then
                             mesh:SetPhysicsLinearVelocity({X=speed[1],Y=speed[2],Z=speed[3]},false,none)
@@ -429,10 +519,18 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                         mesh:WakeAllRigidBodies()
                         publish("last-release.txt","Requested "..poseString(p).." applied "..poseString(at(rec.actor)))
                     end
+                    if rec.isCart then anchors.restoreCart(f[2]) end
                 end
             end
         end
-        s.actions.host(heldId,tick,function(verb,id,toolId)
+        if s.pendingShop then
+            local ok,err=xpcall(acquire,function(problem) return debug.traceback(tostring(problem),2) end,
+                c,s.pendingShop,s,peer)
+            if not ok then publish("shop-error.txt",(s.acquireStage or "stock validation")..": "..tostring(err)) end
+            if tonumber(s.pendingShop:match("^(%d+)"))==s.acquireAck then s.pendingShop=nil end
+        end
+        s.actions.host(heldId,tick,function(verb,id,toolId,station)
+            if station then return stations.perform(verb,station,c,peer) end
             if verb=="catch_fish" then return fishing.perform(id,toolId,peer,heldId,tick,s.owner) end
             local status,product=craft.perform(verb,id,toolId,c,peer,heldId,tick,s.owner)
             if status=="applied" and valid(product) then
@@ -450,7 +548,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
             end
             return status
         end,s.owner)
-        return inbox~=nil or previousAck~=s.actions.ack
+        return inbox~=nil or previousAck~=s.actions.ack or previousAcquire~=s.acquireAck
     end
     local function host(c,pawn,heldId,inbox,peer,cleared,ids)
         local needsReply=false
@@ -462,9 +560,11 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
             end
         else needsReply=handle(c,heldId,inbox,peer,legacy) end
         local sampleTime=clock:GetRealTimeSeconds(c)
-        local mandatory=cleared or needsReply or heldId or lastHostHeld
+        local releasedId=lastHostHeld~=heldId and lastHostHeld or nil
+        local mandatory=cleared or needsReply or heldId or releasedId
         lastHostHeld=heldId
-        if resourceCount>450 and not mandatory and sampleTime<nextSample and nextSample-sampleTime<0.12 then return end
+        local busyWorld=nextId>900 or resourceCount>450
+        if busyWorld and not mandatory and sampleTime<nextSample and nextSample-sampleTime<0.12 then return end
         nextSample=sampleTime+0.105
         hostSample=hostSample+1
         local location=position(pawn)
@@ -484,28 +584,38 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
             return false
         end
         local hasCargo,changed=false,cleared or false
+        local storageFrames={}
         local resourcePhases=math.max(1,math.ceil(resourceCount/96))
         local auditPhase,staticPhase=hostSample%auditTicks,hostSample%staticAuditTicks
+        local distantPhase=hostSample%distantAuditTicks
         for id,rec in pairs(tracked) do
             local quiet=not (cleared and rec.resource) and (rec.staticPose or rec.restingPose)
             -- Bound reflected engine reads when a farm produces hundreds of
             -- active bodies. New objects and both players' hands bypass the budget.
-            local defer=not cleared and rec.resource and rec.wireRow and rec.owner=="-" and heldId~=id
-                and not rec.forceSample and id%resourcePhases~=hostSample%resourcePhases
-            local shelfCached=not cleared and rec.mountedParent and not rec.forceSample and heldId~=id and rec.owner=="-"
+            local urgent=cleared or heldId==id or releasedId==id or rec.owner~="-" or rec.forceSample
+            local phases = rec.resource and resourcePhases or 1
+            if busyWorld and not rec.resource and not rec.staticPose and not rec.anchor and not rec.lastBeltPose then
+                -- Spread reads of distant loose props across four updates.
+                -- Hands, anchored cargo, shops and gameplay contents keep their normal cadence.
+                phases = (rec.changingContents or rec.shop or nearbyPlayer(rec.samplePose or rec.home)) and 2 or 4
+            end
+            local defer=not urgent and rec.wireRow and id%phases~=hostSample%phases
+            local shelfCached=not urgent and rec.mountedParent
                 and auditPhase~=id%auditTicks and tracked[rec.mountedParent] and tracked[rec.mountedParent].staticPose
             rec.forceSample=nil
-            local cached=quiet and heldId~=id and rec.owner=="-" and
-                ((rec.staticPose and not contents.hostOnly(rec.class)) or
+            local cached=quiet and not urgent and
+                ((rec.staticPose and not rec.hostContents) or
+                 (busyWorld and rec.restingPose and not rec.changingContents and not rec.shop) or
                  not nearbyPlayer(quiet))
             if cached and rec.staticPose then
                 local parent=rec.hookParent~=0 and tracked[rec.hookParent]
                 cached=staticPhase~=id%staticAuditTicks and (not parent or
                     (heldId~=rec.hookParent and parent.owner=="-" and parent.staticPose~=nil))
-                if cached and auditPhase==id%auditTicks then
-                    -- Placed builds have fixed transforms. Detect early unplacement,
-                    -- destruction, parent changes, and displaced builds on the original
-                    -- cadence. Audit the remaining native fields on a longer cycle.
+                if cached and auditPhase==id%auditTicks and
+                    (not busyWorld or distantPhase==id%distantAuditTicks or nearbyPlayer(quiet)) then
+                    -- Poll placed builds near either player on the usual cadence.
+                    -- Distant builds in large saves need fewer out-of-band checks.
+                    -- A pickup, release or explicit invalidation still bypasses this cache.
                     local a=rec.actor
                     cached=valid(a) and a["PlacedDown?"] and parentId(rec)==rec.hookParent
                     if cached then
@@ -515,10 +625,12 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                 end
             end
             if cached and rec.restingPose and not defer then
-                -- A belt can move sleeping bodies without waking physics. Check both
-                -- wake signals so a distant item resumes full-rate updates immediately.
-                local root=valid(rec.actor) and rec.actor.RootComponent
-                cached=auditPhase~=id%auditTicks and valid(root) and rec.actor.ConveyorCount==0 and not root:IsAnyRigidBodyAwake()
+                -- Belts and storage can move sleeping bodies. Check them before
+                -- reusing the snapshot, and stagger the full transform audits.
+                local a=rec.actor
+                local root=valid(a) and a.RootComponent
+                cached=auditPhase~=id%auditTicks and valid(root) and a.ConveyorCount==0
+                    and not valid(a.BeingStoredBy) and not root:IsAnyRigidBodyAwake()
             end
             if defer then
                 if rec.lastBeltPose then hasCargo=true end
@@ -566,6 +678,12 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                     else
                         rec.lastBeltPose,rec.beltMoved=nil,nil
                     end
+                    local anchor=not built and rec.owner=="-" and valid(stored) and
+                        anchors.read(rec.actor,stored,parent,tracked[parent],p,storageFrames)
+                    anchors.update(rec,anchor,heldId==id)
+                    if rec.shopPending and rec.actor["PaidFor?"] then rec.actor["PaidFor?"]=false end
+                    local shop=rec.shop and (rec.actor["PaidFor?"] and "P" or
+                        string.format("U%d,%d",rec.actor.StoreSellPrice,rec.actor.CurrencyType))
                     local state=rec.recipe or contents.read(rec.actor,rec.class)
                     -- The native anvil assigns its ordered ingredient list before FinishSpawningActor.
                     if contents.crafted[rec.class] and state~="-" and state~="R" then rec.recipe=state end
@@ -573,9 +691,12 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                         id,rec.class,rec.home[1],rec.home[2],rec.home[3],rec.owner,rec.ack,transform,state,
                         rec.resource and rec.actor.Weight or 0,parent,built and 1 or 0,
                         rec.mountedParent and holders.slot(rec.actor,stored) or rec.hookParent,
-                        structures.variant(rec),rec.ticket or 0,(rec.resource or contents.hostOnly(rec.class) or structures.isBuild(rec)) and rec.wireAsset or rec.shelfAsset or "-",
+                        structures.variant(rec),rec.ticket or 0,(rec.resource or rec.hostContents or structures.isBuild(rec)) and rec.wireAsset or rec.shop and rec.wireAsset or rec.shelfAsset or "-",
                         onBelt and resourcePhases>1 and string.format(" 1 %d %.4f",rec.replacesHeld or 0,sampleTime) or
-                        (rec.replacesHeld and ((onBelt and " 1 " or " 0 ")..rec.replacesHeld) or (onBelt and " 1" or "")))
+                        (not (anchor or shop) and rec.replacesHeld and ((onBelt and " 1 " or " 0 ")..rec.replacesHeld) or (onBelt and " 1" or "")))
+                    if (anchor or shop) and not onBelt then
+                        row=row..string.format(" 0 %d 0 %s %s",rec.replacesHeld or 0,anchor or "-",shop or "-")
+                    end
                     local unchanged=row==rec.wireRow
                     if onBelt and rec.resource and resourcePhases>1 then
                         local first,last=row:find(transform,1,true)
@@ -639,12 +760,19 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
     local lastQuietRows,lastActionAck,lastAccepted
     local localOwner,localIntentAck,acquiredId,acquiredTicket
     local guestSample=0
+    local function mirrorsStorage(r,resource)
+        return r and valid(r.actor)
+            and (r.isCart or (resource and (r.class=="BP_Pan_C" or r.class=="BP_Bucket_C")))
+    end
     local function guest(c,pawn,heldId,inbox,h,skipSnapshot)
         if heldId and lastHeld~=heldId then
             local rec=tracked[heldId]
             rec.originShelf,rec.originSlot=rec.shelfId,rec.shelfSlot
         end
-        if heldId then cargo.remove(tracked[heldId]) end
+        if heldId then
+            cargo.remove(tracked[heldId])
+            anchors.update(tracked[heldId],nil,true)
+        end
         if lastHeld and lastHeld~=heldId and valid(tracked[lastHeld] and tracked[lastHeld].actor) then
             queueRelease(lastHeld,tracked[lastHeld])
         end
@@ -778,6 +906,18 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                         if rec and valid(rec.actor) then
                             rec.decodedRow,rec.decodedFields,rec.decodedPose=row,f,p
                             rec.owner=owner
+                            anchors.update(rec,f[25],heldId==id or owner~="-")
+                            if type(f[26])=="string" then
+                                local price,currency=f[26]:match("^U(%d+),(%d+)$")
+                                if price then
+                                    rec.actor["PaidFor?"]=false
+                                    rec.actor.StoreSellPrice=tonumber(price)
+                                    rec.actor.CurrencyType=tonumber(currency)
+                                elseif f[26]=="P" and not rec.actor["PaidFor?"] then
+                                    rec.actor:PaidForItem()
+                                    rec.actor:ToggleSave(false)
+                                end
+                            end
                             if heldId and f[23]==heldId and owner=="-" then handoff=rec.actor end
                             rec.mirrorRow=nil
                             local onBelt=stamp and f[22]==1 and owner=="-" and f[16]==0 and f[17]==0 and heldId~=id and not rec.releaseSeq
@@ -817,7 +957,8 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                                         physics(rec,false)
                                         rec.actor:SetActorEnableCollision(owner=="-")
                                     end
-                                    if onBelt then cargo.push(rec,p,f[24] or stamp) else place(rec,p) end
+                                    if onBelt then cargo.push(rec,p,f[24] or stamp)
+                                    elseif not rec.anchor then place(rec,p) end
                                 end
                                 if not authoritative and not actions.pending(id) then
                                     contents.apply(rec.actor,rec.class,f[14])
@@ -873,15 +1014,19 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         end
         for id,rec in pairs(full and tracked or bucket) do
             if present[id] and not rec.mirrorRow then allQuiet=false end
-            if rec.resource and present[id] and rec.parent~=rec.appliedParent and valid(rec.actor) then
+            if present[id] and rec.parent~=rec.appliedParent and valid(rec.actor) then
                 local old,new=tracked[rec.appliedParent],tracked[rec.parent]
-                if old and valid(old.actor) and (old.class=="BP_Pan_C" or old.class=="BP_Bucket_C") then old.actor.AC_Storage:RemoveItemFromStorage(rec.actor) end
-                if new and valid(new.actor) and (new.class=="BP_Pan_C" or new.class=="BP_Bucket_C") then
-                    new.actor.AC_Storage:AddItemToStorage(rec.actor)
+                if mirrorsStorage(old,rec.resource) then old.actor.AC_Storage:RemoveItemFromStorage(rec.actor) end
+                if mirrorsStorage(new,rec.resource) then
+                    local storage=rec.actor.BeingStoredBy
+                    if not valid(storage) or storage:GetAddress()~=new.address then
+                        new.actor.AC_Storage:AddItemToStorage(rec.actor)
+                    end
                 end
                 rec.appliedParent=rec.parent
             end
             if full and not present[id] then
+                anchors.update(rec,nil,false)
                 if rec.resource then resourceCount=resourceCount-1 end
                 cargo.remove(rec)
                 if byAddress[rec.address]==id then byAddress[rec.address]=nil end
@@ -903,13 +1048,15 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
     local function observeAcquisition(c,h)
         if not valid(h) then deniedHeld=nil; return end
         local address=h:GetAddress()
-        if not c["IsCreativeMode?"] or lastIncoming<0 or byAddress[address] or pendingActors[address]
+        if lastIncoming<0 or byAddress[address] or pendingActors[address]
             or deniedHeld==address or h.SpawnType~=0 then return end
         local r=record(h)
-        if not structures.isBuild(r) then return end
+        local shop=not h["PaidFor?"]
+        if not shop and (not c["IsCreativeMode?"] or not structures.isBuild(r)) then return end
         acquireSerial=acquireSerial+1
         r.address,r.ticket=address,acquireSerial
-        r.request=string.format("%d %s %d %s %s",r.ticket,r.class,structures.variant(r),poseString(r.home),r.asset)
+        local design=r.class=="BP_MasterworkDesign_C" and " "..contents.read(h,r.class) or ""
+        r.request=string.format("%d %s %d %s %s%s%s",r.ticket,r.class,structures.variant(r),poseString(r.home),r.asset,shop and " shop" or "",design)
         acquisitions[#acquisitions+1]=r
         pendingActors[address]=r
         deniedHeld=address -- Do not reissue a refused request while still holding it.
@@ -927,6 +1074,7 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         else cleared=cleanup.tick(c,version) end
         perf.calls=tick
         fishing.tick()
+        stations.tick(c)
         if seat=="B" then craft.tick(c) end
         local h=c.CarryingItem
         if not valid(h) then h=c.PlacingItem end
@@ -937,7 +1085,9 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         presentation.tick()
         perf.scan=perf.scan+os.clock()-scanStarted
         if valid(h) and seat=="A" and h.SpawnType==0 and not byAddress[h:GetAddress()] then
-            assign(record(h))
+            local rec=record(h)
+            rec.shop=not h["PaidFor?"]
+            assign(rec)
         elseif seat=="B" then observeAcquisition(c,h) end
         local held=valid(h) and byAddress[h:GetAddress()] or nil
         if held then
@@ -1062,8 +1212,10 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
         logic.release()
         presentation.release()
         craft.release()
+        stations.release()
         fishing.release()
         if cargo then cargo.clear() end
+        anchors.release()
         census,candidates,candidateByAddress,priorRaw,proxyOwners=nil,{},{},{},{}
         guestBuckets={}
         for _,r in pairs(tracked) do
@@ -1075,7 +1227,10 @@ return function(seat, mailbox, take, publish, contents, playing, gameEvents)
                 if r.originalPhysics or r.owner~="-" then r.actor:TriggerPhysics(1.0) end
             end
         end
-    end,cargo and cargo.render,function(id)
+    end,function(now)
+        if cargo then cargo.render(now) end
+        anchors.render()
+    end,function(id)
         return heldByOwner[tostring(id)=="1" and "A" or "P"..id]
     end
 end

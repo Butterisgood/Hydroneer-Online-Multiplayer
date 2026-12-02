@@ -260,7 +260,7 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
     local marketTick
     local dialogue
     if seat then
-        items,releaseItems,renderCargo,lookupHeld=dofile(scripts.."/LooseItems.lua")(seat,mailbox,take,publish,contents,playing,gameEvents)
+        items,releaseItems,renderCargo,lookupHeld=dofile(scripts.."/LooseItems.lua")(seat,mailbox,take,publish,contents,playing,gameEvents,truck.chassis)
         party=dofile(scripts.."/PartyAvatars.lua")(seat,take,scripts,contents,truck.riding,truck.forget)
         avatar,remoteActor,removeAvatar=dofile(scripts.."/CoopAvatar.lua")(seat,take,publish,function(...)
             if not truck.riding() then smooth.push(...) end
@@ -457,7 +457,7 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
         end
         if not playing() or slot then return end
         local started=perf.mark("setup",tickStart)
-        if not sessionMenu then sessionMenu=dofile(scripts.."/SessionMenu.lua")(playing,take,publish) end
+        if not sessionMenu then sessionMenu=dofile(scripts.."/SessionMenu.lua")(playing,take,publish,mailbox,seat=="A") end
         sessionMenu.tick(c)
         guestAutosave(c)
         pawn=c["Game Character"]

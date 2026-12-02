@@ -1,4 +1,4 @@
--- Sample the active shovel footprint on the game thread. The host orders
+-- Sample the active digging tool footprint on the game thread. The host orders
 -- guest proposals and returns authoritative densities, including conflicts.
 return function(seat,take,publish)
     local folder=os.getenv("HYDRONEER_DIAGNOSTICS_DIR")
@@ -70,12 +70,15 @@ return function(seat,take,publish)
     end
     local function localZone(c,pawn)
         local tool,w=c.CarryingItem,c.VoxelWorld
-        if not tool:IsValid() or not tool:GetClass():GetFName():ToString():find("Shovel") or not w:IsValid() or not w:IsCreated() then return end
+        if not tool:IsValid() or not w:IsValid() or not w:IsCreated() then return end
+        local class=tool:GetClass():GetFName():ToString()
+        local shovel=class:find("Shovel",1,true)~=nil
+        if not shovel and not class:find("Pickaxe",1,true) then return end
         local pos=pawn:K2_GetActorLocation()
         local p=c.CrosshairTraceHit.ImpactPoint
         if (pos.X-p.X)^2+(pos.Y-p.Y)^2+(pos.Z-p.Z)^2>500^2 then p={X=pos.X,Y=pos.Y,Z=pos.Z-80} end
         local q=w:K2_GlobalToLocal({X=p.X,Y=p.Y,Z=p.Z},0)
-        return {name=w:GetFName():ToString(),x=q.X,y=q.Y,z=q.Z,loaded=tool.Dirt:IsVisible()}
+        return {name=w:GetFName():ToString(),x=q.X,y=q.Y,z=q.Z,loaded=shovel and tool.Dirt:IsVisible()}
     end
     -- Read an incoming cell block once to resolve concurrent edits against host data.
     local function apply(payload)

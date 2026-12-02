@@ -1,31 +1,36 @@
 # Hydroneer Online Multiplayer
 
-A multiplayer mod for Hydroneer on Windows. One player hosts a save and friends join over Radmin VPN or a local network.
+A Windows multiplayer mod for Hydroneer. One player hosts the world and friends join over Steam (Spacewar), Radmin VPN, or LAN.
 
-## Setup
+## Install and play
 
-1. Install the same Steam version of Hydroneer on each PC and close the game.
-2. On each PC, run the [v0.2.0 multiplayer installer](https://github.com/Butterisgood/Hydroneer-online-multiplayer-per-to-per-via-Radmin-/releases/download/v0.2.0/Hydroneer-Multiplayer-Setup.exe). If setup can't find Hydroneer, select its folder using **Steam → Hydroneer → Manage → Browse local files**. Python is included.
-3. For online play, join the same private Radmin VPN network. On the same LAN, skip this step.
+1. Close Hydroneer on each PC and run the same [multiplayer installer](https://github.com/Butterisgood/Hydroneer-Online-Multiplayer/releases/latest). Python is included. If Setup asks for the game folder, open **Steam → Hydroneer → Manage → Browse local files**.
+2. In Hydroneer, choose **Multiplayer → Host Game**, select a connection type, then pick a save and press **Play**. Open the pause menu and click **Copy Invite**.
+3. Guests choose **Multiplayer → Join Game**, paste the invite, and click **Connect**. The mod downloads the starting world and reuses matching files on later joins.
 
-## Play
+Use the same Radmin VPN network or LAN for a direct connection. The host keeps the shared save. Restart the game on each PC and use a fresh invite for a new session.
 
-**Host.** Open Hydroneer from Steam. Choose **Multiplayer → Host Game**, select a save, and press **Play**. Choose the Radmin adapter if prompted. Click **Copy invite** and send the same code privately to each guest.
+## Source layout
 
-**Guest.** Choose **Multiplayer → Join Game**, paste the code, and click **Join game**. The mod downloads the world from the host and reuses matching files on later visits.
+| Folder | Contents |
+| --- | --- |
+| [HydroMultiplayer](HydroMultiplayer/) | In-game UI, player and item sync, and gameplay hooks |
+| [network](network/) | Steam transport, direct connections, and world transfer |
+| [installer](installer/) | Windows installer source and packaging |
+| [native](native/) | C++ bridges used by the mod |
+| [tests](tests/) | Local playtest launchers, probes, and automated checks |
+| [docs](docs/) | Transport guide, feature audit, and roadmap |
 
-The host keeps the shared save. To play again, restart the game on each PC and use a fresh invite.
-
-The video uses the [v0.1.0 two-player release](https://github.com/Butterisgood/Hydroneer-online-multiplayer-per-to-per-via-Radmin-/releases/tag/v0.1.0).
+See [AGENTS.md](AGENTS.md) for the local Steam test and debugging commands.
 
 ## Build from source
 
-On 64-bit Windows, use Python 3.10 or newer, 64-bit MinGW-w64 `g++`, and the .NET Framework 4.x C# compiler. From the repository root, run the following commands.
+On 64-bit Windows, use Python 3.10 or newer, 64-bit MinGW-w64 g++, and the .NET Framework 4.x C# compiler. Run these from the repository root.
 
 ```powershell
-g++ -std=c++17 -O2 -s -static -shared native/MenuSession.cpp -o HydroMultiplayer/Scripts/MenuSession.dll -lole32
+g++ -std=c++17 -O2 -s -static -shared native/MenuSession.cpp -o HydroMultiplayer/Scripts/MenuSession.dll -lole32 -luser32
 g++ -std=c++17 -O2 -s -static -shared native/VoxelSamples.cpp -o HydroMultiplayer/Scripts/VoxelPatchBatch.dll
-python FriendPlaytest/BuildPackage.py
+python installer/BuildPackage.py
 ```
 
-The first build downloads pinned dependencies and writes `dist/Hydroneer-Multiplayer-Setup.exe`.
+The first build downloads pinned dependencies. It writes the self-contained installer to dist/Hydroneer-Multiplayer-Setup.exe.

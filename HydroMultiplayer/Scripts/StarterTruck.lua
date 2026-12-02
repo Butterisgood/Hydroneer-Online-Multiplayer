@@ -420,5 +420,6 @@ return function(seat,take,publish,playing)
         if mirrored and valid(v) then v:FreezePhysics(false) end
         if suppressed and valid(controller) and valid(v) then gateHint() end
     end
-    return {tick=tick,render=render,present=present,riding=riding,release=releaseSession,forget=forget}
+    return {tick=tick,render=render,present=present,riding=riding,release=releaseSession,forget=forget,
+        chassis=function() return v end}
 end

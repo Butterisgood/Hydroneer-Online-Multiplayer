@@ -57,7 +57,14 @@ return function(seat,take,publish,smooth,contents,gameEvents)
     if gameEvents then gameEvents.onStyleChanged(function() nextStyleAt=0 end) end
     local function detach()
         shownBobber=nil
-        if valid(avatar) and valid(prop) then avatar:UpdateProxyItem(prop,false) end
+        if carried then
+            carried.displayActor=nil
+            if carried.detachCargo then carried.detachCargo() end
+        end
+        if valid(avatar) and valid(prop) then
+            avatar:UpdateProxyItem(prop,false)
+            if carried and carried.isCart then avatar["UsingCart?"]=false end
+        end
         if valid(prop) then prop:K2_DestroyActor() end
         if carried and valid(carried.actor) then carried.actor:SetActorHiddenInGame(false) end
         if valid(avatar) and carried then
@@ -75,6 +82,7 @@ return function(seat,take,publish,smooth,contents,gameEvents)
             local a=c:GetWorld():SpawnActor(source:GetClass(),{X=p.X,Y=p.Y,Z=p.Z},{Pitch=0,Yaw=0,Roll=0})
             if not valid(a) then return end
             carried,prop=rec,a
+            rec.displayActor=a
             a.SpawnType=2
             if rec.class=="BP_Rod_C" and a.Type~=source.Type then
                 a.Type=source.Type
@@ -87,7 +95,11 @@ return function(seat,take,publish,smooth,contents,gameEvents)
             avatar:UpdateProxyItem(a,true)
             a:SetActorHiddenInGame(false)
             source:SetActorHiddenInGame(true)
-            if not valid(a:GetAttachParentActor()) then
+            if rec.isCart and valid(avatar.CartSocket) then
+                avatar["UsingCart?"]=true
+                a:K2_AttachToComponent(avatar.CartSocket,FName("None"),2,2,0,false)
+                a.RootComponent:K2_SetRelativeTransform(transform(source.HoldOffset),false,{},true)
+            elseif not valid(a:GetAttachParentActor()) then
                 a:K2_AttachToComponent(avatar.Mesh,source.Socket,2,2,2,false)
                 a.RootComponent:K2_SetRelativeTransform(transform(source.ProxyOffset),false,{},true)
             end

@@ -98,6 +98,11 @@ return function(c,seat,take,publish)
         end
     end
     local function hear(id,path,speaker,now)
+        local entry=actors[id]
+        local char=controller["Game Character"]
+        if not entry or not valid(entry.npc) or not valid(char) then return false,true end
+        local a,b=char:K2_GetActorLocation(),entry.npc:K2_GetActorLocation()
+        if (a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2>1200^2 then return false,true end
         local last=lastByNpc[id]
         -- Simultaneous independent overlaps can roll two clips on one NPC.
         -- The host's roll wins the tie and an identical native line plays once.
@@ -166,7 +171,8 @@ return function(c,seat,take,publish)
                     if queue[1] and queue[1].seq==tonumber(ack) then table.remove(queue,1); s.nextSend=0 end
                     seq=tonumber(seq)
                     if seq>s.received and #speaker<=128 and not speaker:find("%c") and voicePath(path) then
-                        if hear(id,path,speaker,now) and peers then forward(id,path,speaker,now,key) end
+                        local played,outOfRange=hear(id,path,speaker,now)
+                        if peers and (played or outOfRange) then forward(id,path,speaker,now,key) end
                         s.received,s.nextSend=seq,0
                     end
                 end

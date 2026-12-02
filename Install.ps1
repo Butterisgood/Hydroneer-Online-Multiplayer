@@ -3,6 +3,14 @@ param(
     [string]$Archive = (Join-Path $env:TEMP 'Hydroneer-UE4SS_v3.0.1.zip')
 )
 $ErrorActionPreference = 'Stop'
+if (!$PSBoundParameters.ContainsKey('GameRoot') -and
+    !(Test-Path -LiteralPath (Join-Path $GameRoot 'Mining\Binaries\Win64\Mining-Win64-Shipping.exe') -PathType Leaf)) {
+    $detector = Join-Path $PSScriptRoot 'installer\Setup.ps1'
+    if (Test-Path -LiteralPath $detector -PathType Leaf) {
+        $detected = & $detector -DetectOnly
+        if ($detected) { $GameRoot = $detected }
+    }
+}
 $bin = Join-Path $GameRoot 'Mining\Binaries\Win64'
 if (!(Test-Path -LiteralPath (Join-Path $bin 'Mining-Win64-Shipping.exe') -PathType Leaf)) {
     throw "Hydroneer executable missing in $bin"

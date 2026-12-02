@@ -74,3 +74,33 @@ extern "C" __declspec(dllexport) int host_menu(void*) { return launch(true); }
 extern "C" __declspec(dllexport) int join_menu(void*) { return launch(false); }
 extern "C" __declspec(dllexport) int host_seat(void*) { _wputenv_s(L"HYDRONEER_PLAY_SEAT",L"A"); return 0; }
 extern "C" __declspec(dllexport) int guest_seat(void*) { _wputenv_s(L"HYDRONEER_PLAY_SEAT",L"B"); return 0; }
+
+// Copy the host's current private invitation without opening another window.
+extern "C" __declspec(dllexport) int copy_invite(void*) {
+    _wputenv_s(L"HYDRONEER_INVITE_COPIED", L"0");
+    try {
+        const wchar_t* folder = _wgetenv(L"HYDRONEER_DIAGNOSTICS_DIR");
+        if (!folder || !*folder) return 0;
+        std::ifstream file(std::filesystem::path(folder) / L"friend-share.txt", std::ios::binary);
+        char buffer[129]{};
+        file.getline(buffer, sizeof(buffer));
+        const std::string code(buffer);
+        if (!file || code.size() < 84 || code.find_first_not_of(
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos) return 0;
+        const std::wstring text(code.begin(), code.end());
+        const auto size = (text.size() + 1) * sizeof(wchar_t);
+        HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, size);
+        if (!data) return 0;
+        if (void* dest = GlobalLock(data)) {
+            CopyMemory(dest, text.c_str(), size);
+            GlobalUnlock(data);
+            if (OpenClipboard(GetActiveWindow())) {
+                if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, data)) data = nullptr;
+                CloseClipboard();
+            }
+        }
+        if (data) GlobalFree(data);
+        else _wputenv_s(L"HYDRONEER_INVITE_COPIED", L"1");
+    } catch (...) {}
+    return 0;
+}

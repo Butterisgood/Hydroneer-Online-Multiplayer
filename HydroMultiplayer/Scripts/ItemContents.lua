@@ -22,7 +22,7 @@ local resourceField="Resource_3_CDB91F804F0CE0577D10B3BF85DC6D96"
 local weightField="Weight_9_E0392D0F418E30BE21013C98B25D0507"
 local function isSoup(class) return class=="BP_CookingPot_C" or class=="BP_SoupBowl_C" end
 local function hostOnly(class)
-    return class=="BP_Crucible_C" or class=="BP_Smelter_C" or class=="BP_Anvil_C"
+    return class=="BP_Crucible_C" or class=="BP_Smelter_C" or class=="BP_Anvil_C" or class=="BP_MasterworkDesign_C"
         or class=="BP_CaughtFish_C" or bars[class] or currency[class] or seeds[class] or crafted[class]~=nil or isSoup(class)
 end
 local function finiteFloat(value)
@@ -107,7 +107,11 @@ local function applyRecipe(item,class,token)
     return true
 end
 local function contents(item, class)
-    if isSoup(class) then
+    if class=="BP_MasterworkDesign_C" then
+        return "D"..item.DesignName:ToString()
+    elseif class=="BP_Lantern_C" then
+        return item["On?"] and "L1" or "L0"
+    elseif isSoup(class) then
         return soupState().read(item,class)
     elseif class=="BP_Crucible_C" then
         return string.format("M%d,%.9g,%d,%.9g",item.CurrentLiquidType,item.TotalOreContentSize,
@@ -145,7 +149,17 @@ local function apply(item, class, token)
         return craftToken(item)==token or applyRecipe(item,class,token)
     end
     if #token>80 or contents(item,class)==token then return end
-    if class=="BP_Smelter_C" then
+    if class=="BP_MasterworkDesign_C" then
+        local name=token:match("^D([%w_]+)$")
+        if name and name~="None" then
+            item.DesignName=FName(name)
+            item:InitDesign()
+        end
+        return
+    elseif class=="BP_Lantern_C" then
+        if token=="L1" or token=="L0" then item:ToggleLight(token=="L1") end
+        return
+    elseif class=="BP_Smelter_C" then
         local metal,amount=token:match("^M([0-6]),([^,]+)$")
         amount=finiteFloat(amount)
         if metal and amount then

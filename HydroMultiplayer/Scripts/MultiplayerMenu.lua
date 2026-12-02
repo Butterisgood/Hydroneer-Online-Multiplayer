@@ -10,6 +10,7 @@ local pressed = "BndEvt__UI_CustomizationOption_Button_Option_K2Node_ComponentBo
 local stockRows = {"NewGameButton", "SaveManagerButton", "TutorialButton", "SettingsPanelButton",
     "ModsButton", "PatchNotesButton", "CreditsButton"}
 local visible, collapsed, passThrough = 0, 1, 3
+local transports = {steam=true, radmin=true, lan=true}
 
 local function valid(object)
     return object and object:IsValid()
@@ -24,7 +25,7 @@ return function(onAction)
     local state, hooked, setupError
     local seekTitle, nextLookup = true, 0
     local message, busy, progress = "", false, nil
-    local hostPicker, testSlot
+    local hostPicker, testSlot, hostTransport
     local dormant
 
     local function place(s, widget, x, y, width, height)
@@ -86,6 +87,37 @@ return function(onAction)
         return widget
     end
 
+    local function inviteField(s)
+        local tree = s.menu.WidgetTree
+        local original = s.menu.NewGameButton:GetChildAt(0)
+        local overlay = StaticConstructObject(StaticFindObject("/Script/UMG.Overlay"), tree)
+        local wood = StaticConstructObject(StaticFindObject("/Script/UMG.Image"), tree)
+        local input = StaticConstructObject(StaticFindObject("/Script/UMG.EditableText"), tree)
+        assert(valid(overlay) and valid(wood) and valid(input), "Could not create the invite field")
+
+        wood:SetBrushFromTexture(s.menu.NewGameButton.WidgetStyle.Normal.ResourceObject, false)
+        wood:SetVisibility(passThrough)
+        local background = overlay:AddChildToOverlay(wood)
+        background:SetHorizontalAlignment(0)
+        background:SetVerticalAlignment(0)
+
+        local font = input.WidgetStyle.Font
+        font.FontObject = original.Font.FontObject
+        font.TypefaceFontName = original.Font.TypefaceFontName
+        font.Size = original.Font.Size
+        local color = original.ColorAndOpacity.SpecifiedColor
+        local foreground = input.WidgetStyle.ColorAndOpacity
+        foreground.SpecifiedColor = {R=color.R, G=color.G, B=color.B, A=color.A}
+        foreground.ColorUseRule = 0
+        input.HintText = FText("Paste invite code")
+        local field = overlay:AddChildToOverlay(input)
+        field:SetHorizontalAlignment(0)
+        field:SetVerticalAlignment(2)
+        field:SetPadding({Left=14, Top=0, Right=14, Bottom=0})
+        place(s, overlay, 70, -128, 410, 56)
+        s.invite, s.inviteRow = input, overlay
+    end
+
     local function show(s, submenu, focus)
         if submenu and not s.submenu then
             for _, row in ipairs(s.originals) do
@@ -97,18 +129,28 @@ return function(onAction)
         end
         s.submenu = submenu
         for key, tab in pairs(s.buttons) do
-            local onPage = (key == "multiplayer") ~= submenu
+            local onPage = key=="multiplayer" and not submenu
+                or submenu and (key=="back" or (s.joining and key=="submit")
+                    or (s.networkPicker and transports[key])
+                    or (not s.joining and not s.networkPicker and (key=="host" or key=="join")))
             tab:SetVisibility(onPage and visible or collapsed)
             -- The native tab selects itself by disabling the outer UserWidget.
             tab:SetIsEnabled(not busy or key == "multiplayer")
             tab.Button_Option:SetIsEnabled(not busy or key == "multiplayer")
         end
+        s.inviteRow:SetVisibility(submenu and s.joining and visible or collapsed)
+        s.invite:SetIsEnabled(not busy)
         s.heading:SetVisibility(submenu and passThrough or collapsed)
+        s.heading:SetText(FText(s.networkPicker and "Host Connection" or s.joining and "Join Game" or "Multiplayer"))
         s.status:SetVisibility(submenu and passThrough or collapsed)
         s.status:SetText(FText(message))
         s.progress:SetVisibility(submenu and progress ~= nil and passThrough or collapsed)
         if progress ~= nil then s.progress:SetPercent(progress / 100) end
-        if focus then s.buttons[submenu and "host" or "multiplayer"].Button_Option:SetUserFocus(s.controller) end
+        if focus then
+            local key = s.networkPicker and "steam" or submenu and "host" or "multiplayer"
+            local widget = s.joining and s.invite or s.buttons[key].Button_Option
+            widget:SetUserFocus(s.controller)
+        end
     end
 
     local function action(key)
@@ -120,16 +162,32 @@ return function(onAction)
             show(s, true, true)
         elseif s.submenu and key == "back" then
             if hostPicker then s.menu:CloseUI(); hostPicker = nil end
-            show(s, false, true)
-        elseif s.submenu and key == "host" then
+            local wasSubpage = s.joining or s.networkPicker
+            s.joining, s.networkPicker, message = false, false, ""
+            s.invite:SetText(FText(""))
+            show(s, wasSubpage, true)
+        elseif s.submenu and key == "host" and not s.joining and not s.networkPicker then
+            s.networkPicker, message = true, ""
+            show(s, true, true)
+        elseif s.submenu and s.networkPicker and transports[key] then
+            hostTransport, s.networkPicker = key, false
+            show(s, true, false)
             s.menu[continueButton](s.menu)
             local picker = s.menu.OpenWidget
             if valid(picker) and picker:GetClass():GetFName():ToString() == "UI_Menu_SaveManager_C" then
                 hostPicker = picker:GetAddress()
             end
-        elseif s.submenu and key == "join" then
+        elseif s.submenu and key == "join" and not s.joining and not s.networkPicker then
             if hostPicker then s.menu:CloseUI(); hostPicker = nil end
-            onAction("join", s.controller, s.menu)
+            s.joining,message=true,""
+            show(s, true, true)
+        elseif s.submenu and s.joining and key == "submit" then
+            local invite=stringValue(s.invite:GetText()):match("^%s*(.-)%s*$")
+            if #invite<84 or #invite>129 or not invite:match("^[%w_%-]+$") then
+                message="Paste the full invite from your host."
+                return
+            end
+            onAction("join", s.controller, s.menu, nil, nil, nil, invite)
         end
     end
 
@@ -139,9 +197,10 @@ return function(onAction)
         if picker:GetAddress() ~= hostPicker then return end
         local slot = stringValue(picker.CurrentSelectedSave)
         if slot == "" then return end
-        hostPicker, testSlot = nil, nil
+        local transport = hostTransport
+        hostPicker, testSlot, hostTransport = nil, nil, nil
         onAction("host", picker:GetOwningPlayer(), nil, slot, picker.CheckboxCreative:IsChecked(),
-            picker.CheckboxResourceClearer:IsChecked())
+            picker.CheckboxResourceClearer:IsChecked(), nil, transport)
     end
 
     local function remove(s)
@@ -160,7 +219,9 @@ return function(onAction)
     local function installHooks()
         if hooked then return end
         RegisterHook(tabPath .. ":" .. pressed, function(context)
-            if state then action(state.actions[context:get():GetAddress()]) end
+            local tab=context:get()
+            local key=state and state.actions[tab:GetAddress()]
+            if key then action(key) end
         end)
         -- The real Play graph calls one of these only after save selection and
         -- resolution of any cloud conflict. It remains solely responsible for
@@ -200,13 +261,18 @@ return function(onAction)
         button(s, class, "multiplayer", "Multiplayer", -83)
         button(s, class, "host", "Host Game", -120)
         button(s, class, "join", "Join Game", -50)
-        button(s, class, "back", "Back", 20)
+        button(s, class, "steam", "Steam / Spacewar", -120)
+        button(s, class, "radmin", "Radmin VPN", -56)
+        button(s, class, "lan", "LAN", 8)
+        button(s, class, "submit", "Connect", -56)
+        button(s, class, "back", "Back", 72)
+        inviteField(s)
         s.heading = label(s, "Multiplayer", -200, 62, 38)
-        s.status = label(s, message, 114, 160, 21)
+        s.status = label(s, message, 152, 160, 21)
         s.progress = StaticConstructObject(StaticFindObject("/Script/UMG.ProgressBar"), s.menu.WidgetTree)
         assert(valid(s.progress), "Could not create the world download indicator")
         s.progress:SetFillColorAndOpacity({R=0.72,G=0.43,B=0.12,A=1})
-        place(s, s.progress, 76, 94, 281, 11)
+        place(s, s.progress, 76, 137, 281, 11)
         for index = 1, #stockRows do
             local row = s.originals[index]
             local offset = index <= 2 and index - 1 or index
@@ -222,7 +288,7 @@ return function(onAction)
             if hostPicker then
                 local picker = state.menu.OpenWidget
                 if not valid(picker) or picker:GetAddress() ~= hostPicker or not picker:IsInViewport() then
-                    hostPicker, testSlot = nil, nil
+                    hostPicker, testSlot, hostTransport = nil, nil, nil
                 elseif testSlot then
                     if testSlot == stringValue(picker.CurrentSelectedSave) and picker.ButtonLoadSave:GetIsEnabled() then
                         testSlot = nil
@@ -237,14 +303,19 @@ return function(onAction)
                     end
                 end
             end
+            local current
             for key, tab in pairs(state.buttons) do
-                if tab:GetVisibility() == visible then
-                    local button = tab.Button_Option
-                    local tint = button:IsPressed() and 0.047 or (button:IsHovered() or button:HasKeyboardFocus()) and 0.497 or 1
-                    if state.tints[key] ~= tint then
-                        state.images[key]:SetColorAndOpacity({R=tint,G=tint,B=tint,A=1})
-                        state.tints[key] = tint
-                    end
+                if not hostPicker and tab:GetVisibility() == visible and tab.Button_Option:GetIsEnabled()
+                    and tab.Button_Option:IsHovered() then
+                    current=key
+                    break
+                end
+            end
+            for key, tab in pairs(state.buttons) do
+                local tint = key==current and (tab.Button_Option:IsPressed() and 0.58 or 0.79) or 1
+                if state.tints[key] ~= tint then
+                    state.images[key]:SetColorAndOpacity({R=tint,G=tint,B=tint,A=1})
+                    state.tints[key]=tint
                 end
             end
             return
@@ -274,7 +345,7 @@ return function(onAction)
                 remove({submenu=dormant.submenu, originals=dormant.rows, added=owned})
             end
         end
-        dormant, hostPicker, testSlot = nil, nil, nil
+        dormant, hostPicker, testSlot, hostTransport = nil, nil, nil, nil
         local s = {menu=menu, controller=controller, address=address, canvas=menu.NewGameButton:GetParent(),
             originals={}, added={}, owned={}, buttons={}, actions={}, images={}, tints={}}
         local ok, err = pcall(build, s)
@@ -285,6 +356,11 @@ return function(onAction)
             return
         end
         state, setupError = s, nil
+    end
+
+    local function pressForTest(key)
+        local tab=state.buttons[key]
+        tab[pressed](tab)
     end
 
     return {
@@ -308,21 +384,30 @@ return function(onAction)
         release=function()
             if state then remove(state) end
             state, setupError, busy, message, progress = nil, nil, false, "", nil
-            dormant, hostPicker, testSlot = nil, nil, nil
+            dormant, hostPicker, testSlot, hostTransport = nil, nil, nil, nil
             seekTitle, nextLookup = true, 0
         end,
         testHost=function(slot)
             if not state or busy or type(slot) ~= "string" or slot == "" then return false end
-            if not state.submenu then action("multiplayer") end
-            action("host")
+            if not state.submenu then pressForTest("multiplayer") end
+            if not state.submenu then return false end
+            pressForTest("host")
+            if not state.networkPicker then return false end
+            local transport = os.getenv("HYDRONEER_STEAM_LOOPBACK_TEST") == "1" and "steam"
+                or os.getenv("HYDRONEER_MENU_TEST_DIRECT") or "lan"
+            pressForTest(transport)
             if not hostPicker then return false end
             testSlot = slot
             return true
         end,
-        testJoin=function()
+        testJoin=function(invite)
             if not state or busy then return false end
-            if not state.submenu then action("multiplayer") end
-            action("join")
+            if not state.submenu then pressForTest("multiplayer") end
+            if not state.submenu then return false end
+            pressForTest("join")
+            if not state.joining then return false end
+            state.invite:SetText(FText(invite or ""))
+            pressForTest("submit")
             return true
         end,
         inspect=function() return state and (state.submenu and "multiplayer" or "main") or (setupError and setupError.text) or "waiting" end,

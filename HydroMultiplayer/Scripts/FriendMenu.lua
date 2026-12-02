@@ -29,7 +29,7 @@ return function(scripts,managedFolder,startPlaySession,log)
         ui.status(value,percent)
         ui.busy(busy)
     end
-    local function action(which,controller,menu,slot,creative,clearResources)
+    local function action(which,controller,menu,slot,creative,clearResources,invite,transport)
         if which~="host" and which~="join" then return end
         if started then
             message("Restart Hydroneer to open another multiplayer session.",false)
@@ -47,7 +47,7 @@ return function(scripts,managedFolder,startPlaySession,log)
             return
         end
         if managedFolder then
-            for _,name in ipairs({"friend-status.txt","friend-load.txt","friend-world.txt"}) do
+            for _,name in ipairs({"friend-status.txt","friend-load.txt","friend-world.txt","friend-ui-host.txt","friend-ui-invite.txt"}) do
                 os.remove(managedFolder.."/"..name)
             end
         end
@@ -60,10 +60,13 @@ return function(scripts,managedFolder,startPlaySession,log)
         role,selected,pendingSince=which,slot,os.time()
         if which=="host" then
             write(folder,"friend-options.txt",clearResources and "clear-resources" or "keep-resources")
+            write(folder,"friend-ui-host.txt",transport)
             write(folder,"friend-world.txt",slot)
             write(folder,"load-status.txt","Loading "..slot)
+        elseif invite then
+            write(folder,"friend-ui-invite.txt",invite)
         end
-        message(which=="host" and "Opening your selected world." or "Paste the invite from your host.",true)
+        message(which=="host" and "Opening your selected world." or "Checking your host's invite.",true)
     end
     ui=dofile(scripts.."/MultiplayerMenu.lua")(action)
     local function fail(detail)
@@ -128,7 +131,7 @@ return function(scripts,managedFolder,startPlaySession,log)
                     os.remove(managedFolder.."/menu-test.request")
                     local slot=cmd:match("^host (.+)$")
                     if slot then ui.testHost(slot)
-                    elseif cmd=="join" then ui.testJoin() end
+                    elseif cmd=="join" then ui.testJoin(read(managedFolder,"test-join.txt")) end
                 end
             end
         end,debug.traceback)

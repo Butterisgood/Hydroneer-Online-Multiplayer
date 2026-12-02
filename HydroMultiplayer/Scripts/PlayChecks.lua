@@ -31,6 +31,13 @@ return function(check,c,pawn,publish)
             sys:K2_GetTimerRemainingTime(c,"Autosave")))
         return
     end
+    local itemTicket,itemOp=check:match("^item (%x+) ([%a]+)$")
+    if itemTicket and #itemTicket==32 then
+        local ok,value=xpcall(dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/ItemInteractionChecks.lua"),
+            function(err) return debug.traceback(tostring(err),2) end,itemOp,c)
+        publish("item-"..itemTicket..".txt",(ok and "" or "error ")..tostring(value))
+        return
+    end
     local machineTicket,machineOp=check:match("^machine (%x+) (%a+)$")
     if machineTicket and #machineTicket==32 then
         return dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/MachineChecks.lua")(machineOp,machineTicket,c,publish)

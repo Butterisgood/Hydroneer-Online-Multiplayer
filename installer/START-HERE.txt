@@ -1,0 +1,61 @@
+HYDRONEER MULTIPLAYER
+Play a world with friends on Windows
+
+INSTALL ON EACH PC
+
+1. Install the same Steam build of Hydroneer on each Windows 10 or 11 x64 PC.
+   Close the game on each computer.
+2. All players run the same Hydroneer-Multiplayer-Setup.exe. Check the game
+   folder shown and click Install. The installer includes the mod and its
+   dependencies and can run offline.
+3. Open Hydroneer from Steam. The main menu now has a Multiplayer button.
+
+CONNECT YOUR PCs
+
+For the Steam playtest, sign in with separate Steam accounts and add each
+other as friends. The helper uses Spacewar (App ID 480).
+For Radmin, join the same private VPN. For LAN, use the same local network.
+
+HOST
+
+1. Choose Multiplayer > Host Game and select Steam / Spacewar, Radmin VPN or LAN.
+2. Pick your world in Hydroneer's Continue screen and press Play. To start
+   with a new world, create and save it before choosing Host Game.
+3. Open Hydroneer's pause menu and click Copy Invite. Direct invites stay hidden on screen.
+   Send the code privately to each friend and return to the game. Open
+   the pause menu again to copy the current invite.
+
+GUEST
+
+1. Choose Multiplayer > Join Game. Paste the entire code beginning with
+   HYST3- (Steam) or HYDRO1- (Radmin / LAN).
+2. Click Connect in Hydroneer. The multiplayer menu displays transfer progress.
+   The mod gets the starting world directly from the host and loads it.
+3. Walk a few steps and have your friend check that your character moves
+   on their screen. Then try picking up and dropping an item.
+
+PLAY AGAIN
+
+The host saves shared progress in the original world. For another session,
+restart Hydroneer on all PCs. The host opens that same world and sends a
+fresh invite. The guest joins with the new code. Matching files are verified
+and reused. For a changed save the mod can reuse matching
+1 MiB pieces from a previous download. Interrupted downloads can resume with the
+same host online. Personal saves and edited guest copies are preserved.
+
+IF YOU GET STUCK
+
+* Missing Multiplayer button. Close Hydroneer and rerun the installer.
+  To find the right folder, right-click Hydroneer in Steam and choose
+  Manage > Browse local files.
+* Invite rejected or connection interrupted. Ask the host to copy the
+  current invite again. Confirm the host is still in the world and both
+  players are Steam friends or can reach each other on the chosen LAN or VPN. Use Join Game
+  again. Check that you are on the same network before hosting a new session.
+* For Radmin / LAN, a firewall rule on the host must allow the friend's address to reach
+  TCP and UDP port 37951 on the selected adapter. TCP serves the world
+  download and UDP carries gameplay updates.
+* Session logs are under %LOCALAPPDATA%\HydroMultiplayer\Clients. In the
+  most recent session folder, friend-status.txt shows the last stage and
+  friend-network.log records the gameplay connection. Keep the invite code
+  private when sharing diagnostic information.
