@@ -11,6 +11,10 @@ local function phase(r,restYaw)
 end
 
 local function capture(v,body)
+    for _,name in ipairs(names) do
+        local pivot=v[name]
+        if not pivot or not pivot:IsValid() then return end
+    end
     for i,name in ipairs(names) do
         local wheel=v[name]
         body[17+i]=phase(wheel.RelativeRotation,yaw[i])

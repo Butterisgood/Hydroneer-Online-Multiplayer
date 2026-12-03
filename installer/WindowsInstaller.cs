@@ -11,9 +11,9 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Hydroneer Multiplayer Setup")]
 [assembly: AssemblyProduct("Hydroneer Multiplayer")]
-[assembly: AssemblyVersion("0.3.2.0")]
-[assembly: AssemblyFileVersion("0.3.2.0")]
-[assembly: AssemblyInformationalVersion("0.3.2")]
+[assembly: AssemblyVersion("0.3.3.0")]
+[assembly: AssemblyFileVersion("0.3.3.0")]
+[assembly: AssemblyInformationalVersion("0.3.3")]
 
 internal static class Installer
 {

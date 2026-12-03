@@ -1,6 +1,5 @@
--- One starter HydroTruck per test world. The host arbitrates the seat. The
--- driver runs the game's suspension and controls, the observer moves its own
--- copy of the same truck and attaches the existing remote HydroGuy to it.
+-- One driveable chassis. The host arbitrates the seat and the driver runs
+-- native suspension and controls. Observers interpolate the driver’s copy.
 local function valid(o) return o and o:IsValid() end
 local function same(a,b) return valid(a) and valid(b) and a:GetAddress()==b:GetAddress() end
 local function bit(b) return b and 1 or 0 end
@@ -49,11 +48,12 @@ local function decode(line)
     return {seq=tonumber(seq),crouch=crouch=="1",claim=tonumber(claim),active=active=="1",
         ack=tonumber(ack),owner=owner,anchor=anchor,base=base,body=values[1] and values or nil}
 end
-return function(seat,take,publish,playing)
+return function(seat,take,publish,playing,options)
     local wheels=dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/TruckWheels.lua")
     local none=FName("None")
+    local null=options and StaticFindObject("/Script/Engine.Default__Actor").Owner
     local host=seat=="A"
-    local peers=host and _G.HydroPeers
+    local peers=host and (options and options.peers or _G.HydroPeers)
     local peer=host and (peers and "P2" or "B") or "A"
     local selfId=seat
     local game=StaticFindObject("/Script/Engine.Default__GameplayStatics")
@@ -62,6 +62,7 @@ return function(seat,take,publish,playing)
     local v,world,worldId,nextScan,seq=nil,nil,nil,0,0
     local truckRevision
     local fleet={}
+    local starterResolved,steeringAvailable=false,true
     local owner,claim,ack,localWasDriving="-",0,0,false
     local lastSeen,target,lastRender=0,nil,nil
     local release,contactUntil=nil,0
@@ -90,10 +91,16 @@ return function(seat,take,publish,playing)
         if worldId~=w:GetAddress() then
             world,worldId,nextScan=w,w:GetAddress(),0
             fleet,v,truckRevision={},nil,nil
+            starterResolved,steeringAvailable=false,true
             owner,localWasDriving,target,release="-",false,nil,nil
             movement.reset()
             remotes,riders,seatTruck,seatActor,suppressed={},{},nil,nil,false
             lastSeen,lastRender=now,nil
+        end
+        if options then v=options.actor(); return end
+        if starterResolved then
+            if not valid(v) or v:IsActorBeingDestroyed() then v=nil end
+            return
         end
         local revision=_G.HydroActorRevision and _G.HydroActorRevision("BP_HydroTruck_C")
         if now>=nextScan or revision~=truckRevision then
@@ -109,8 +116,9 @@ return function(seat,take,publish,playing)
         for i=#fleet,1,-1 do
             if not valid(fleet[i]) or fleet[i]:IsActorBeingDestroyed() then table.remove(fleet,i) end
         end
-        -- The wire currently identifies a single starter truck. Do not bind a
-        -- different chassis on each seat when a save contains several.
+        -- Pin the original singleton. Additional trucks use host-assigned
+        -- fleet IDs, including every truck in a save that starts with several.
+        if #fleet>0 then starterResolved=true end
         v=#fleet==1 and fleet[1] or nil
     end
     local function mirror(body)
@@ -150,9 +158,30 @@ return function(seat,take,publish,playing)
         elseif suppressed and not block and looking and owner=="-" then controller.HUD:VehicleTipBoxShow(true) end
         suppressed=block
     end
+    local function drawChassis(now)
+        if not target or not valid(v) or (valid(controller) and same(controller.Pawn,v)) then return end
+        local moving=owner~="-" or target[10]^2+target[11]^2+target[12]^2>16
+        if options and not moving and previousWheels==target then return end
+        local frame=moving and movement.sample(now) or target
+        place(frame)
+        if not previousWheels or previousWheels[8]~=frame[8] then
+            v.SteeringAngle=frame[8]
+            if options then
+                if steeringAvailable then
+                    steeringAvailable=pcall(function() v:SetSteeringRotation() end)
+                end
+            else
+                v:SetSteeringRotation()
+                v:SetSteeringWheelAngle()
+            end
+        end
+        wheels.render(v,frame,previousWheels)
+        previousWheels=frame
+    end
     local function render()
         if not valid(v) or not valid(world) then return end
         local now=game:GetRealTimeSeconds(v)
+        if options then drawChassis(now) end
         local dt=lastRender and math.max(0,now-lastRender) or 1
         lastRender=now
         local t=1-math.exp(-dt/0.045)
@@ -163,24 +192,15 @@ return function(seat,take,publish,playing)
         gateHint()
     end
     local function orderMovement(char)
-        if not valid(v) then return end
+        if options or not valid(v) then return end
         -- World timers run after CharacterMovement. Move the observed chassis
         -- in its own actor tick so the local walking capsule consumes that
         -- exact transform when Unreal updates its movement base this frame.
         if not tickSource then
             RegisterHook("/Game/VehiclesV2/BP_HydroTruck.BP_HydroTruck_C:ReceiveTick",function(ctx)
-                if not playing() or not target or not valid(v) or ctx:get():GetAddress()~=v:GetAddress() then return end
-                if valid(controller) and same(controller.Pawn,v) then return end
-                local moving=owner~="-" or target[10]^2+target[11]^2+target[12]^2>16
-                local frame=moving and movement.sample(game:GetRealTimeSeconds(v)) or target
-                place(frame)
-                if not previousWheels or previousWheels[8]~=frame[8] then
-                    v.SteeringAngle=frame[8]
-                    v:SetSteeringRotation()
-                    v:SetSteeringWheelAngle()
+                if playing() and valid(v) and ctx:get():GetAddress()==v:GetAddress() then
+                    drawChassis(game:GetRealTimeSeconds(v))
                 end
-                wheels.render(v,frame,previousWheels)
-                previousWheels=frame
             end)
             tickSource=true
         end
@@ -355,6 +375,11 @@ return function(seat,take,publish,playing)
         if valid(seatTruck) and valid(seatActor) then
             seatTruck.PlayerController=seatActor.Controller
             seatTruck:DetachPawnFromVehicle()
+            if options then
+                seatActor:K2_DetachFromActor(1,1,1)
+                seatTruck.PlayerCharacter=null
+                seatTruck.PlayerController=null
+            end
             seatActor:SetActorEnableCollision(false)
         end
         if valid(seatTruck) then seatTruck.bCanHighlight=true end
@@ -389,9 +414,12 @@ return function(seat,take,publish,playing)
         for id,r in pairs(remotes) do
             local a=avatar(id)
             if valid(a) then
-                if a.bIsCrouched~=(r.crouch==true) then a.bIsCrouched=r.crouch==true; a:OnRep_IsCrouched() end
+                if not options and a.bIsCrouched~=(r.crouch==true) then
+                    a.bIsCrouched=r.crouch==true
+                    a:OnRep_IsCrouched()
+                end
                 if id~=owner then
-                    if a["InVehicle?"] and valid(a.CurrentVehicle) then
+                    if a["InVehicle?"] and same(a.CurrentVehicle,v) then
                         local old=a.CurrentVehicle; old.PlayerCharacter=a; old:PostPlayerAttached(false)
                         a:K2_DetachFromActor(1,1,1)
                     end
@@ -421,5 +449,6 @@ return function(seat,take,publish,playing)
         if suppressed and valid(controller) and valid(v) then gateHint() end
     end
     return {tick=tick,render=render,present=present,riding=riding,release=releaseSession,forget=forget,
-        chassis=function() return v end}
+        chassis=function() return v end,
+        occupied=function() return owner~="-" or localWasDriving end}
 end

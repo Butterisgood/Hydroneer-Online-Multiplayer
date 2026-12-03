@@ -9,6 +9,7 @@ param(
     [switch]$CheckParty,
     [switch]$CheckCartCargo,
     [switch]$CheckVehicleTerrain,
+    [switch]$CheckVehicleSync,
     [switch]$SteamLoopback,
     [ValidateSet('lan','radmin')][string]$DirectTransport,
     [ValidateRange(0,2)][int]$ExtraSteamGuests
@@ -143,6 +144,10 @@ try {
         & python -B (Join-Path $PSScriptRoot 'Test-Fishing.py') $hostGame.Process.Id $guest.Process.Id
         $fishingFailed=$LASTEXITCODE -ne 0
         if ($fishingFailed -and !$CheckParty) {throw 'Fishing check failed.'}
+    }
+    if ($CheckVehicleSync) {
+        & python -B (Join-Path $PSScriptRoot 'Test-VehicleSync.py') $hostGame.Dir $guest.Dir
+        if ($LASTEXITCODE) {throw 'Vehicle sync checks failed.'}
     }
     if ($CheckVehicleTerrain) {
         & python -B (Join-Path $PSScriptRoot 'Test-VehicleTerrain.py') $hostGame.Dir $guest.Dir

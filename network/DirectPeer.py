@@ -32,7 +32,7 @@ from ItemWire import ItemDecoder, ItemEncoder, MAX_SNAPSHOT, MAX_WIRE
 from LivePair import CHANNELS, POSE, NetworkLog, poll_menu_escape
 
 
-ALPN = "hydromultiplayer/4"
+ALPN = "hydromultiplayer/5"
 SERVER_NAME = "hydroneer-peer.invalid"
 PORT = 37951
 

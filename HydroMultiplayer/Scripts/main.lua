@@ -254,16 +254,24 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
         publish("multi.ready","1")
     end
     local sessionMenu
-    local truck=seat and dofile(scripts.."/StarterTruck.lua")(seat,take,publish,playing)
+    local makeVehicle=seat and dofile(scripts.."/StarterTruck.lua")
+    local truck=seat and makeVehicle(seat,take,publish,playing)
+    local fleet=seat and dofile(scripts.."/FleetVehicles.lua")(seat,take,publish,playing,makeVehicle,
+        dofile(scripts.."/VehicleCatalog.lua"),truck.chassis)
+    local function riding(id) return truck.riding(id) or fleet.riding(id) end
+    local function forgetVehicleRider(actor)
+        truck.forget(actor)
+        fleet.forget(actor)
+    end
     local market=seat and dofile(scripts.."/Market.lua").start
     -- Game Blueprint functions are loaded with the play world.
     local marketTick
     local dialogue
     if seat then
         items,releaseItems,renderCargo,lookupHeld=dofile(scripts.."/LooseItems.lua")(seat,mailbox,take,publish,contents,playing,gameEvents,truck.chassis)
-        party=dofile(scripts.."/PartyAvatars.lua")(seat,take,scripts,contents,truck.riding,truck.forget)
+        party=dofile(scripts.."/PartyAvatars.lua")(seat,take,scripts,contents,riding,forgetVehicleRider)
         avatar,remoteActor,removeAvatar=dofile(scripts.."/CoopAvatar.lua")(seat,take,publish,function(...)
-            if not truck.riding() then smooth.push(...) end
+            if not riding() then smooth.push(...) end
         end,contents,gameEvents)
     end
     local terrain=seat and dofile(scripts.."/WorldEdits.lua")(seat,take,publish)
@@ -289,6 +297,7 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
                 StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):K2_ClearTimer(timer,"ForceNetUpdate")
             end
             truck.release(remoteActor())
+            fleet.release()
             if dialogue and dialogue.release then dialogue.release() end
             removeAvatar()
             party.release()
@@ -337,7 +346,7 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
         if peers then
             local hadPrimary=peers.has("2")
             peers.refresh()
-            if hadPrimary and not peers.has("2") then truck.forget(remoteActor()); removeAvatar() end
+            if hadPrimary and not peers.has("2") then forgetVehicleRider(remoteActor()); removeAvatar() end
         end
         if take("peer-left") then
             disconnect("peer left",true)
@@ -470,6 +479,7 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
         end
         started=perf.mark("menu",started)
         truck.tick(c,pawn)
+        fleet.tick(c,pawn)
         started=perf.mark("truck",started)
         if not marketTick then marketTick=market(seat,take,publish,playing) end
         marketTick(c)
@@ -502,6 +512,7 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
         avatar(c,pawn,rec,pose)
         party.tick(c,pawn,lookupHeld)
         truck.present(remoteActor(),party.actor)
+        fleet.present(remoteActor(),party.actor)
         perf.mark("avatar",started)
         perf.finishTick(tickStart)
     end
@@ -524,8 +535,9 @@ local function startPlaySession(mailbox,seat,scripts,friendWorldLoaded)
         if dialogue and dialogue.render then dialogue.render(now) end
         started=perf.mark("npc",started)
         truck.render()
+        fleet.render()
         if renderCargo then renderCargo(now) end
-        if not truck.riding() then smooth.render() end
+        if not riding() then smooth.render() end
         if party then party.render() end
         if walkUntil>now and not sessionMenu.blocked() then
             local c=gameplay:GetPlayerController(driver,0)

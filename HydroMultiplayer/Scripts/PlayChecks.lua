@@ -97,6 +97,13 @@ return function(check,c,pawn,publish)
         publish("coop-"..inspectTicket..".json",'{"'..(ok and 'report' or 'error')..'":"'..value..'"}')
         return
     end
+    local vehicleTicket,vehicleOp=check:match("^vehicle (%x+) ([%w_ ]+)$")
+    if vehicleTicket and #vehicleTicket==32 and
+        (os.getenv("HYDRONEER_PLAY_SEAT") or os.getenv("HYDRONEER_MENU_TEST")=="1") then
+        local ok,result=pcall(dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/VehicleSyncChecks.lua"),vehicleOp,c)
+        publish("vehicle-"..vehicleTicket..".txt",(ok and "" or "error ")..tostring(result))
+        return
+    end
     local driveOp=check:match("^truck ([%a%-]+)$")
     if driveOp then
         local ok,result=pcall(dofile(os.getenv("HYDRONEER_MOD_SCRIPTS").."/TruckChecks.lua"),driveOp,c)
